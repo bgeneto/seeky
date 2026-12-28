@@ -25,6 +25,7 @@ pub mod ranking;
 mod score_fit;
 mod score_inputs;
 pub mod smoke_gate;
+mod stages;
 
 use artifact::ArtifactDir;
 use corpus::BenchPaths;
@@ -147,7 +148,7 @@ impl Parsed {
     }
 }
 
-const BOOL_FLAGS: [&str; 9] = [
+const BOOL_FLAGS: [&str; 11] = [
     "--help",
     "--code-enabled",
     "--fresh",
@@ -157,6 +158,8 @@ const BOOL_FLAGS: [&str; 9] = [
     "--with-images",
     "--reranker",
     "--cpu-sets",
+    "--ocr",
+    "--stages",
 ];
 
 const REPEATABLE: [&str; 4] = ["--candidate", "--pair", "--gate-id", "--leave-out"];
@@ -257,7 +260,7 @@ fn print_usage() {
                                --text-dir writes the recognized text of each page under its number, outside every Git repository; for public test pages only. Without it no text is written.\n\
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
            seeky-bench modes   --work <text|ocr> --backend <cpu|webgpu> --threads <n> [--cores <any|efficient|performance>] [--quality <system|eco|high>] [--cpu-sets] [--seconds <1..=120>] [--pages <dir>] --output <dir>\n\
-           seeky-bench modes   --work engine --backend <cpu|webgpu> --mode <default|full> --folder <dir> --data-dir <empty dir> --output <dir>\n\
+           seeky-bench modes   --work engine --backend <cpu|webgpu> --mode <default|full> --folder <dir> --data-dir <empty dir> [--ocr] [--stages] --output <dir>\n\
            seeky-bench desk-check --index <dir> --output <dir> [--config <path>] [--per-kind <1..=1000>] [--baseline <desk-check.json>] [--allow-config-change <ADR-NNNN>] [--seed <seed>] [--questions-from <dir>] [--leave-out <folder> ...]\n\
            seeky-bench desk-questions --corpus <id> --per-kind <n> --output <file> [--seed <seed>] [--missing <file.jsonl>] [--changed <n>]\n\
            seeky-bench score-inputs --corpus <id> --split dev --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--limit <1..=1000>] [--seed <seed>] [--code-enabled] [--reranker]\n\

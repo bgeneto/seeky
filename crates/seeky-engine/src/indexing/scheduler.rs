@@ -2300,7 +2300,7 @@ fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit
     let Some(commit) = slot.take() else {
         return;
     };
-    match commit.pending.wait() {
+    match tracing::debug_span!("index.commit.wait").in_scope(|| commit.pending.wait()) {
         Ok(_) => {
             if commit.partial {
                 give_back(inner, &commit.job);
@@ -2551,11 +2551,13 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if lane != Lane::Fast && inner.control.query_active() {
             flush_commit(inner, lane, &mut in_flight_commit);
         }
+        let claiming = tracing::debug_span!("index.claim").entered();
         let claimed = if lane == Lane::Fast {
             claim_fast(inner, &mut fast_prefetch)
         } else {
             claim(inner, lane)
         };
+        drop(claiming);
         let job = match claimed {
             Ok(job) => job,
             Err(error) => {
@@ -2669,6 +2671,7 @@ struct Unannounced {
 /// longest sleep (SPEC-0007-R72). `heard` is from before the lane looked for
 /// work.
 fn rest(inner: &Inner, lane: Lane, heard: super::Heard, why: Rest) -> Option<Unannounced> {
+    let _span = tracing::debug_span!("index.rest").entered();
     // What goes on now is a wake-up that `heard` does not know.
     look_for_room(inner);
     let longest_ms = inner.config.longest_sleep_ms[lane_slot(lane)];

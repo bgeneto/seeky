@@ -8,7 +8,9 @@
 //!
 //! For `--work engine` the walk of the folder and the rebuild of the sessions
 //! after the change of mode are inside the measurement, as a user would see it,
-//! so the folder must be large enough for these to weigh little.
+//! so the folder must be large enough for these to weigh little. `--ocr` also
+//! reads scans and pictures, and `--stages` says where each thread of the
+//! indexing spent the time.
 //!
 //! Development inputs, read by the harness (never by a release engine):
 //! `SEEKY_ORT_LIB`, `SEEKY_WEBGPU_LIB`, `SEEKY_MODEL_DIR`, `SEEKY_OCR_DIR`,
@@ -28,7 +30,8 @@ use seeky_engine::indexing::mode_benchmark::{
     speed_test_page,
 };
 use seeky_engine::{
-    ComponentRole, ComponentStatus, Engine, GovernorMode, IndexStatus, ReindexScope, RootId,
+    ComponentRole, ComponentStatus, Engine, GovernorMode, IndexStatus, IndexerEvent, ReindexScope,
+    RootId,
 };
 use serde::Serialize;
 
@@ -37,6 +40,7 @@ use crate::engine::{self, EngineAdapter};
 use crate::environment::RunConfig;
 use crate::ocr::{Page, PageSet};
 use crate::perf::platform::{process_cpu_ms, processor_busy_seconds};
+use crate::stages::{self, Stage, Stages};
 use crate::{Failure, Parsed, Result, parse_flags};
 
 const DEFAULT_SECONDS: u64 = 5;
@@ -63,7 +67,7 @@ const DIRECT_FLAGS: [&str; 5] = [
     "--seconds",
 ];
 const OCR_FLAGS: [&str; 1] = ["--pages"];
-const ENGINE_FLAGS: [&str; 3] = ["--mode", "--folder", "--data-dir"];
+const ENGINE_FLAGS: [&str; 5] = ["--mode", "--folder", "--data-dir", "--ocr", "--stages"];
 
 /// How a run of the model alone uses its threads.
 #[derive(Clone, Copy, Debug)]
@@ -84,6 +88,8 @@ enum Job {
         mode: GovernorMode,
         folder: PathBuf,
         data_dir: PathBuf,
+        ocr: bool,
+        stages: bool,
     },
 }
 
@@ -141,6 +147,8 @@ struct Outcome {
     mode_kept: Option<bool>,
     files_embedded: Option<u64>,
     failed_jobs: Option<u64>,
+    ocr_pages: Option<u64>,
+    stages: Option<Vec<Stage>>,
 }
 
 /// What the machine did between the marks.
@@ -202,6 +210,12 @@ struct Report {
     topology: TopologyFacts,
     system_busy: SystemBusy,
     caller_core_samples: Samples,
+    /// Pages that recognition read, only with `--ocr`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ocr_pages: Option<u64>,
+    /// Only with `--stages`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stages: Option<Vec<Stage>>,
 }
 
 pub(crate) fn command(args: &[String]) -> Result<()> {
@@ -214,7 +228,18 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
             mode,
             folder,
             data_dir,
-        } => whole_engine(&options, *mode, folder, data_dir, artifacts),
+            ocr,
+            stages,
+        } => {
+            let run = EngineRun {
+                mode: *mode,
+                folder,
+                data_dir,
+                ocr: *ocr,
+                stages: *stages,
+            };
+            whole_engine(&options, &run, artifacts)
+        }
     }
 }
 
@@ -269,6 +294,8 @@ fn options(args: &[String]) -> Result<Options> {
                 mode,
                 folder,
                 data_dir,
+                ocr: parsed.flag("--ocr"),
+                stages: parsed.flag("--stages"),
             }
         }
     };
@@ -503,16 +530,31 @@ fn work_for(
     }
 }
 
-fn whole_engine(
-    options: &Options,
+/// What `--work engine` was asked for.
+struct EngineRun<'a> {
     mode: GovernorMode,
-    folder: &Path,
-    data_dir: &Path,
-    artifacts: ArtifactDir,
-) -> Result<()> {
+    folder: &'a Path,
+    data_dir: &'a Path,
+    ocr: bool,
+    stages: bool,
+}
+
+fn whole_engine(options: &Options, run: &EngineRun<'_>, artifacts: ArtifactDir) -> Result<()> {
+    let data_dir = run.data_dir;
     // Without them the engine would index without the model and look fast.
     variable("SEEKY_ORT_LIB", "the ONNX Runtime library")?;
     variable("SEEKY_MODEL_DIR", "the text model directory")?;
+    if run.ocr {
+        variable("SEEKY_OCR_DIR", "the OCR manifest directory")?;
+        variable("SEEKY_PDFIUM_DLL", "the PDFium library")?;
+    }
+    // Before the engine starts its threads.
+    let stages = run.stages.then(Stages::new);
+    if let Some(stages) = &stages {
+        tracing::subscriber::set_global_default(stages.subscriber()).map_err(|_| {
+            Failure::usage("--stages cannot run together with SEEKY_BENCH_INDEX_TRACE")
+        })?;
+    }
     let warm_up = data_dir.join("warm-up");
     std::fs::create_dir_all(&warm_up)
         .map_err(|error| Failure::engine(format!("--data-dir: {}", error.kind())))?;
@@ -525,10 +567,27 @@ fn whole_engine(
     };
     let adapter = EngineAdapter::open(&data_dir.join("data"), &config)?;
     let engine = adapter.engine();
-    let root = queue_after_warm_up(engine, &warm_up, folder)?;
-    let (outcome, window) = measure(cpu_topology(), || index(engine, root, mode))?;
+    if run.ocr {
+        // Before the folder is added, so that its walk takes the pictures.
+        adapter.set_classes(false, true)?;
+    }
+    let root = queue_after_warm_up(engine, &warm_up, run.folder)?;
+    if run.ocr && !engine::recognizes_text(engine) {
+        return Err(Failure::engine("the OCR model did not load"));
+    }
+    let (outcome, window) = measure(cpu_topology(), || {
+        if let Some(stages) = &stages {
+            stages.begin();
+        }
+        let mut outcome = index(engine, root, run.mode, run.ocr)?;
+        outcome.stages = stages.as_ref().map(Stages::end);
+        Ok(outcome)
+    })?;
     let report = report(options, cpu_topology(), outcome, window);
     end(&report)?;
+    if let Some(found) = &report.stages {
+        say(&stages::table(found, report.seconds))?;
+    }
     adapter.shutdown()?;
     write(artifacts, &report)
 }
@@ -586,8 +645,10 @@ fn mode_kept(
 
 /// Queue the folder while the governor is paused, choose the mode, which starts
 /// the work, and wait until the queue is empty.
-fn index(engine: &Engine, root: RootId, mode: GovernorMode) -> Result<Outcome> {
+fn index(engine: &Engine, root: RootId, mode: GovernorMode, ocr_on: bool) -> Result<Outcome> {
     let control = engine.index_control();
+    // One event for each finished job says what recognition did with its file.
+    let events = ocr_on.then(|| control.subscribe());
     let handle = control
         .reindex(ReindexScope::Root(root))
         .map_err(engine_error)?;
@@ -629,6 +690,17 @@ fn index(engine: &Engine, root: RootId, mode: GovernorMode) -> Result<Outcome> {
     if summary.cancelled {
         return Err(Failure::engine("the indexing was cancelled"));
     }
+    // A job sends its event before the wait for the folder ends.
+    let ocr_pages = events.map(|events| {
+        events
+            .try_iter()
+            .filter_map(|event| match event {
+                IndexerEvent::JobFinished { ocr, .. } => ocr,
+                _ => None,
+            })
+            .map(|file| u64::from(file.pages_ocrd))
+            .sum()
+    });
     let coverage = status.coverage.first();
     let joined = |labels: BTreeSet<&str>| {
         (!labels.is_empty()).then(|| labels.into_iter().collect::<Vec<_>>().join("+"))
@@ -640,6 +712,7 @@ fn index(engine: &Engine, root: RootId, mode: GovernorMode) -> Result<Outcome> {
         mode_kept: Some(kept),
         files_embedded: coverage.map(|text| text.files_complete),
         failed_jobs: Some(status.lanes.iter().map(|lane| lane.failed).sum()),
+        ocr_pages,
         ..Outcome::default()
     })
 }
@@ -808,6 +881,8 @@ fn report(options: &Options, topology: &CpuTopology, outcome: Outcome, window: W
         },
         system_busy: window.system_busy,
         caller_core_samples: outcome.caller,
+        ocr_pages: outcome.ocr_pages,
+        stages: outcome.stages,
     }
 }
 
@@ -1016,6 +1091,86 @@ mod tests {
         assert!(!mode_kept(&seen(3, default), full, || seen(2, default)));
     }
 
+    #[test]
+    fn ocr_and_stages_are_flags_of_the_engine_only() {
+        let base = tempfile::tempdir().expect("temporary directory");
+        let folder = base.path().to_str().expect("path").to_owned();
+        let data = base.path().join("data").to_str().expect("path").to_owned();
+        let parse = |work: &str, more: &[&str]| {
+            let mut args = vec!["--work", work, "--backend", "cpu", "--output", "o"];
+            args.extend(more);
+            options(&args.into_iter().map(String::from).collect::<Vec<_>>())
+        };
+        let engine = [
+            "--mode",
+            "full",
+            "--folder",
+            folder.as_str(),
+            "--data-dir",
+            data.as_str(),
+        ];
+        for (more, expected) in [
+            (&[][..], (false, false)),
+            (&["--ocr"], (true, false)),
+            (&["--stages"], (false, true)),
+            (&["--stages", "--ocr"], (true, true)),
+        ] {
+            let args = [&engine[..], more].concat();
+            let Job::Engine { ocr, stages, .. } = parse("engine", &args).expect("options").job
+            else {
+                panic!("engine work");
+            };
+            assert_eq!((ocr, stages), expected, "{more:?}");
+        }
+        for work in ["text", "ocr"] {
+            for flag in ["--ocr", "--stages"] {
+                let failure = parse(work, &["--threads", "1", flag]).expect_err("foreign flag");
+                assert!(failure.message.contains(flag), "{}", failure.message);
+            }
+        }
+    }
+
+    #[test]
+    fn a_result_without_the_new_flags_has_no_new_field() {
+        let options = Options {
+            backend: ProviderKind::Cpu,
+            output: PathBuf::from("o"),
+            job: Job::Engine {
+                mode: GovernorMode::Default,
+                folder: PathBuf::from("f"),
+                data_dir: PathBuf::from("d"),
+                ocr: false,
+                stages: false,
+            },
+        };
+        let window = Window {
+            seconds: 1.0,
+            process_cpu_seconds: None,
+            system_busy: SystemBusy {
+                before: None,
+                during: None,
+            },
+        };
+        let json = |outcome| {
+            serde_json::to_value(report(&options, &processor(&[0]), outcome, window))
+                .expect("report")
+        };
+        let plain = json(Outcome::default());
+        let with = json(Outcome {
+            ocr_pages: Some(3),
+            stages: Some(Vec::new()),
+            ..Outcome::default()
+        });
+        for field in ["ocr_pages", "stages"] {
+            assert!(plain.get(field).is_none(), "{field}");
+            assert!(with.get(field).is_some(), "{field}");
+        }
+        assert_eq!(
+            with.as_object().map(serde_json::Map::len),
+            plain.as_object().map(|fields| fields.len() + 2)
+        );
+    }
+
     // The path of `--work engine`, with a stand-in for the model.
     #[test]
     fn the_queued_folder_is_indexed_when_the_mode_starts_the_work() {
@@ -1051,7 +1206,9 @@ mod tests {
                 .install_embedder_for_test(ByteEmbedder::new_shared())
                 .expect("stand-in");
             let root = queue_after_warm_up(&engine, &warm_up, &folder).expect("queued");
-            let outcome = index(&engine, root, mode).expect("indexed");
+            let outcome = index(&engine, root, mode, number == 1).expect("indexed");
+            // No text in images here: the count is asked for or left out.
+            assert_eq!(outcome.ocr_pages, (number == 1).then_some(0));
             assert_eq!(outcome.units, 5);
             assert_eq!(outcome.files_embedded, Some(5));
             assert_eq!(outcome.failed_jobs, Some(0));
@@ -1079,6 +1236,8 @@ mod tests {
                 mode: GovernorMode::FullSpeed,
                 folder: folder.clone(),
                 data_dir: folder.join("data"),
+                ocr: true,
+                stages: true,
             },
         ] {
             let options = Options {

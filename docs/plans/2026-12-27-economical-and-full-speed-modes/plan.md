@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S4.2. Waves 1 to 3 are in `main`. The default is measured
+- **Next:** S4.2: the tool is there, and the measurement in a quiet window follows. Waves 1 to 3 are in `main`. The default is measured
   ([report](../../benchmarks/results/2026-12-27-economical-default/report.md)): it misses its target for the power (54 % instead of 40 %) and meets the
   others. Wave 2 chose the threads in its [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md), and
   [ADR-0125](../../adr/0125-the-default-is-economical-and-full-speed-is-fast.md), [ADR-0126](../../adr/0126-the-first-index-is-timed-at-full-speed.md), and
@@ -26,6 +26,8 @@
     while another program builds. `--work engine` measures the modes of the product as they are; `--work text` and `ocr` measure a candidate (D5).
   - On a processor with one class `modes` reports the power but not the clock that the table of the checks promises. The desktop here cannot show whether
     that is needed. Decide it when S5.2 has such a computer.
+  - `seeky-bench modes --work engine --stages` says what each thread did with its time (S4.2). `index.extract` on a lane is its wait for the thread of the
+    parser, `index.fast.commit` contains the wait for the store, and `store.write_batch` is the time in which the store writes. No span names the wait for a search.
   - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents. With a quiet machine, 24 cases with
     3 accepted runs each took 15 minutes, and the 12 runs of S5 took 5.
   - S3.4: the sample of the thread that asks is right for 4 to 8 threads, and says too much for 16 (report, section 3). Use it for the default mode only.
@@ -246,7 +248,7 @@ SPEC-0012-R9 names since v0.6 and nobody wrote: `webgpu_pack_allows_gpu_for_inde
 
 - [x] S4.1 The plan of full speed: performance cores first, high quality of service, normal priority, the thread count of S2.5; the speed test
   measures the CPU with it (SPEC-0012-R71)
-- [ ] S4.2 Take the time apart: reading, extraction, drawing, OCR, embedding, writing, waiting; on the CPU and with the GPU. Write the result here, and split S4.3
+- [~] S4.2 Take the time apart: reading, extraction, drawing, OCR, embedding, writing, waiting; on the CPU and with the GPU. Write the result here, and split S4.3
   to S4.5 into steps of one commit
 - [ ] S4.3 The semantic lane prepares the next window while the model runs
 - [ ] S4.4 OCR draws the next page while the current one is read (makes R22 true, F5)
@@ -398,3 +400,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — Wave 3 is tested. The new test `a_release_that_waited_for_a_load_is_announced` could wait without end (4 of 19 runs): after the release the pass may load a second time, and the made-up load let only the first one go on. It is repaired (300 runs), and the rest was repeated to look for others: the tests of the engine library 10 times, `thread_plan` 20 times. Because a test that hangs can mean an application that hangs, the release application itself, with the real models, OCR, and the card, read 336 pages of scans, pictures, and text while the mode, the switch, and the processor changed 126 times in 100 s: nothing stopped, no file failed, every page is found by its own word, as without the changes, and the log has no warning. With WebGPU chosen, 50 searches around 10 changes of the mode took 30 ms (median) and at most 242 ms; the choice of another processor in Settings still costs the next search about 1 s, as before, and one search among 34 such choices waited 6.2 s. At rest the application uses no processor time. Diagnostics and Performance were looked at in English with the light theme and in Portuguese with the dark one. The tests with hardware pass, except `ppocrv6_tiny_matches_the_reference_runtime`, which failed before this plan.
 - 2026-12-27 — llm:claude-opus-5-6 — the maintainer asked for Waves 4 and 5, beside the plan `2026-12-27-sumoocr-default` in its own worktree. S4.1 done: all indexing work already followed the plan of full speed since Wave 3; now the speed test measures the processor with it too, in a thread of its own that ends with the measurement. Next: S4.2; S4.6 is done with it, because it needs no measurement.
 - 2026-12-27 — llm:claude-opus-5-6 — S4.6 done: the factors for the batch of full speed are gone, and the test that asked for a larger window asks for the same one. All hardware-free checks pass (3,741 tests). Next: S4.2.
+- 2026-12-27 — llm:claude-opus-5-6 — S4.2, the tool: `modes --work engine` gets `--ocr` and `--stages`, and the lanes and the OCR get spans for the parts that had no name (SPEC-0003 v0.27, delegated review: accepted). The measurement follows.
