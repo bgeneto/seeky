@@ -23,16 +23,20 @@ address, and its hash is in the app.
 1. **When OCR is on and the installed OCR pack is not the one that the manifest names, the app downloads the new one by itself**, in
    the background, once after each start, until it succeeds. The same happens when the user turns OCR on later. It downloads only
    this pack.
-2. **OCR never stops for it.** The old pack reads until every file of the new one is there and has the right hash. A pass that runs
-   ends with the old model; the next one loads the new one.
-3. **When it fails, the old pack stays in use** and nothing is retried before the next start: no timer, no polling. Settings says that
+2. **OCR never stops for it.** The old pack stays installed and reads until the new one has proved itself on this computer: every file
+   has the right hash, and the model has loaded on the processor and has read the page of the speed test. Only then does the record
+   name the new pack, and only then does the old one go. A pass that runs ends with the old model; the next one loads the new one.
+   A new pack that has the right hashes and fails this proof is deleted, and the same pack is not downloaded again by itself.
+3. **When the download fails, the old pack stays in use** and nothing is retried before the next start: no timer, no polling. Settings says that
    an update waits, and has a button for it. A failure is no error message and no card.
 4. **It does not happen** when OCR is off, when no OCR pack was ever installed, or when the ONNX Runtime that the manifest names is not
    installed. Then the user decides as before. All switches of the user, also that for text in pictures, stay as they are.
 5. **The choice between processor and graphics card is measured again for OCR alone, once**, right after the replacement, if this
    computer has a measurement for the old model. It is the OCR part of the speed test with its limits and its guard (ADR-0061).
    Without it `Auto` would leave the card, because it does not use a card without a measurement (SPEC-0012-R4).
-6. **This is a rule for the OCR pack only.** Another embedding model needs all vectors again, and the packs for graphics cards and for
+6. **It is never in the way of the user.** The app installs one thing at a time. The update waits until nothing else is being installed
+   or repaired, and what the user starts in the meantime waits for it and is not refused.
+7. **This is a rule for the OCR pack only.** Another embedding model needs all vectors again, and the packs for graphics cards and for
    reranking have their own rules.
 
 ## Consequences
@@ -42,7 +46,9 @@ address, and its hash is in the app.
 - A company that blocks the address keeps the old model, and it works.
 - A build whose pack is not published yet does no harm to an installation that has a pack: the download fails and the old one stays.
 - The speed test of OCR takes a few seconds of the processor and the card once, and indexing waits for it.
-- Forbidden: to remove or to stop the old pack before the new one is verified.
+- When another installed pack is damaged, the update fails too, because every activation checks all packs. OCR stays on the old model
+  until Repair has run.
+- Forbidden: to remove or to stop the old pack before the new one has read a page.
 
 ## Alternatives considered
 
@@ -51,6 +57,7 @@ address, and its hash is in the app.
 | A card with a button | The user has asked for OCR already; many would never click, and two models would have to be supported for ever |
 | The new pack inside the installer | It would need no download, but two ways to install a pack; the runtime for it is downloaded too |
 | Remove the old pack at the update and offer the new one | OCR would be off until the user acts, which is what this decision prevents |
+| Check only the hashes, as for other packs | A model that does not load on some computer would leave it without OCR |
 | Try again every few minutes | An idle app does nothing; a start is often enough |
 | Replace every pack by itself | Another embedding model costs hours of work on the user's files |
 
