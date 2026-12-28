@@ -2692,7 +2692,9 @@ body.resizing {
 
 .history-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 10px;
   margin-top: 8px;
   padding: 8px 2px 0;
   border-top: 1px solid var(--color-border);
@@ -2703,6 +2705,58 @@ body.resizing {
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--color-borderStrong) transparent;
+}
+
+/* The search field is below the list: a fixed height keeps the field in its
+   place while the number of matches changes. */
+.history-list.searchable,
+.history-no-match {
+  box-sizing: border-box;
+  height: 240px;
+}
+
+.history-list[hidden] {
+  display: none;
+}
+
+.history-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--color-borderStrong);
+  border-radius: 5px;
+  background: var(--color-input);
+}
+
+.history-search:focus-within {
+  border-color: var(--color-focusRing);
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--color-focusRing) 28%, transparent);
+}
+
+.history-search svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-muted);
+}
+
+.history-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 13px;
+}
+
+.history-search input::placeholder {
+  color: var(--color-placeholder);
 }
 
 .history-row {

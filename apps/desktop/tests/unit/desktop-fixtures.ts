@@ -345,7 +345,7 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
           recorded_at_ms: 1_700_000_000_000 + nextHistoryId * 60_000,
         };
         historyEntries = [entry, ...historyEntries];
-        return true as T;
+        return entry.id as T;
       }
       if (command === "delete_search_history") {
         const id = typeof args?.id === "string" ? args.id : "";

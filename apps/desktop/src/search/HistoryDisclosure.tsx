@@ -1,8 +1,8 @@
 // The Search view's History disclosure (SPEC-0014-R72, R73, R74, R77, R78,
-// §5.14). Collapsed at first render and never persisted; renders one plain row
-// per entry in the engine's order, with roving keyboard focus and a focus-
-// trapped confirmation dialog for Clear. Calls no IPC directly and writes
-// nothing to webview storage.
+// R158, §5.14). Collapsed at first render and never persisted; renders one
+// plain row per entry in the engine's order, with roving keyboard focus, a
+// search field for a long list, and a focus-trapped confirmation dialog for
+// Clear. Calls no IPC directly and writes nothing to webview storage.
 import {
   useEffect,
   useRef,
@@ -13,7 +13,9 @@ import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { SearchController } from "./controller.ts";
 import {
+  HISTORY_SEARCH_MIN_ENTRIES,
   deleteFocusTarget,
+  filterHistory,
   indexOfEntry,
   moveHistoryFocus,
   recordedAtSeconds,
@@ -47,13 +49,18 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
   const state = useSearchState(controller);
-  const entries = state.historyEntries;
+  const saved = state.historyEntries;
+  const [searchText, setSearchText] = useState("");
+  // R158: a short list has no search field, and then nothing is filtered.
+  const searchable = saved.length > HISTORY_SEARCH_MIN_ENTRIES;
+  const entries = searchable ? filterHistory(saved, searchText) : saved;
   const [activeId, setActiveId] = useState<string | null>(null);
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
 
   const disclosureRef = useRef<HTMLButtonElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const clearButtonRef = useRef<HTMLButtonElement>(null);
   const cancelClearRef = useRef<HTMLButtonElement>(null);
   const confirmClearRef = useRef<HTMLButtonElement>(null);
@@ -66,6 +73,19 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
       setClearDialogOpen(false);
     }
   }, [state.historyOpen]);
+
+  // R158: the text goes with its field, so a later entry brings back an empty one.
+  useEffect(() => {
+    if (!state.historyOpen || !searchable) setSearchText("");
+  }, [state.historyOpen, searchable]);
+
+  // The row that Enter runs is in view, also after the list was filtered.
+  useEffect(() => {
+    if (!state.historyOpen || activeIndex < 0) return;
+    document
+      .getElementById(`history-row-${activeIndex}`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [state.historyOpen, activeIndex, searchText]);
 
   useEffect(() => {
     if (clearDialogOpen) {
@@ -101,7 +121,16 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
     if (!ok) return;
     if (target < 0 || remaining.length === 0) {
       setActiveId(null);
-      disclosureRef.current?.focus();
+      // R158: the last match is gone, but not the history. The search field
+      // stays for another search, or goes and leaves the whole short list.
+      const left = saved.length - 1;
+      const next =
+        left > HISTORY_SEARCH_MIN_ENTRIES
+          ? searchRef
+          : left > 0
+            ? listRef
+            : disclosureRef;
+      next.current?.focus();
       return;
     }
     const nextEntry = remaining[target] ?? remaining[remaining.length - 1];
@@ -110,10 +139,22 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
   }
 
   function onPanelKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape" && !clearDialogOpen) {
       event.preventDefault();
       event.stopPropagation();
       closeListAndRestoreFocus();
+    }
+  }
+
+  function onSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || entries.length === 0) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      listRef.current?.focus();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      void controller.activateHistory(entries[activeIndex]);
     }
   }
 
@@ -234,14 +275,30 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
             </p>
           )}
 
-          {entries.length === 0 ? (
+          {saved.length === 0 ? (
             <p className="history-empty">{t("search.history.empty")}</p>
           ) : (
             <>
+              {/* Mounted before it has a text, so that the text is announced. */}
+              {searchable && (
+                <p
+                  className={
+                    entries.length === 0
+                      ? "history-empty history-no-match"
+                      : "sr-only"
+                  }
+                  role="status"
+                >
+                  {entries.length === 0 && t("search.history.search.noMatch")}
+                </p>
+              )}
               <div
                 ref={listRef}
                 id="search-history-list"
-                className="history-list"
+                className={
+                  searchable ? "history-list searchable" : "history-list"
+                }
+                hidden={entries.length === 0}
                 role="listbox"
                 aria-label={t("search.history.label")}
                 aria-describedby="search-history-hint"
@@ -306,6 +363,32 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
                 {t("search.history.keyboardHint")}
               </span>
               <div className="history-actions">
+                {searchable && (
+                  <span id="search-history-search-hint" className="sr-only">
+                    {t("search.history.search.hint")}
+                  </span>
+                )}
+                {searchable && (
+                  <label className="history-search">
+                    <Icon name="search" />
+                    <input
+                      ref={searchRef}
+                      type="text"
+                      value={searchText}
+                      placeholder={t("search.history.search.label")}
+                      aria-label={t("search.history.search.label")}
+                      aria-controls="search-history-list"
+                      aria-describedby="search-history-search-hint"
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => {
+                        setSearchText(event.target.value);
+                        setActiveId(null);
+                      }}
+                      onKeyDown={onSearchKeyDown}
+                    />
+                  </label>
+                )}
                 <button
                   ref={clearButtonRef}
                   type="button"
