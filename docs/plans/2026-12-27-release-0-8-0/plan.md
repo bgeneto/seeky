@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.6, the update from 0.7.9 in the real app; then S1.2, the test of the maintainer. The tag waits for it.
+- **Next:** S1.2, the test of the maintainer, with a build of `3a5d89ff` or later; the tag waits for it.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test golden`
 - **Notes for the next agent:** 0.8.0 has everything that `main` has (D1). The build of `b48087af`, which waited for the
@@ -49,7 +49,7 @@ tag first and repairs later, because a published version is never replaced (SPEC
 - [x] S1.1 Bump the version, date the changelog section, update the README and the user docs; try the
   Release workflow on the branch without publishing
 - [x] S1.5 (before S1.2) Everything that `main` got since then goes into 0.8.0 (D1): the changelog, and this plan
-- [ ] S1.6 (before S1.2) The Release workflow is tried again on this branch without publishing, and a real index of 0.7.9 is
+- [x] S1.6 (before S1.2) The Release workflow is tried again on this branch without publishing, and a real index of 0.7.9 is
   updated to this version in the app, apart from the installed one: the schema, what is read again, and the new OCR pack
 - [ ] S1.2 The maintainer tries a build of this version
 - [ ] S1.3 Merge, push `v0.8.0` at a green commit of `main`, and follow the workflow to the end
@@ -94,3 +94,10 @@ None.
   rebuild of a damaged index was tried with the release build of the engine on a damaged copy of a
   synthetic index: found in 4 ms, rebuilt in 24 ms, its folder kept.
 - 2026-12-28 — llm:claude-opus-5-6 — S1.5 done on the word of the maintainer (D1). No branch has work that `main` does not have.
+- 2026-12-28 — llm:claude-opus-5-6 — S1.6 done. The Release workflow, tried on this branch without publishing (run
+  52289210430, `3a5d89ff`), passed. The update from 0.7.9 was tried in the real app with its own data: 0.7.9 indexed 201
+  public and synthetic files (22 of them read by OCR), and this version opened the same index. The schema went from 15 to
+  16. The new OCR pack came by itself, and the rows of the pages read before stayed as they were. The text changed in the
+  14 RTF files only, which this version reads again on purpose. The data files (`json`, `jsonl`) lost their vectors as
+  ADR-0116 says, and every other passage has one. All 30 test words found their file before and after, and 33 of 33 after
+  three new scans, which the new model read. The log has no warning and no error. Not tried: a large index, and Linux.
