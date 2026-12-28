@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S4.7 and S4.8 (D9), then the measurement of S4.2 in a quiet window. Waves 1 to 3 are in `main`. The default is measured
+- **Next:** S4.8 (D9), then the measurement of S4.2 in a quiet window. Waves 1 to 3 are in `main`. The default is measured
   ([report](../../benchmarks/results/2026-12-27-economical-default/report.md)): it misses its target for the power (54 % instead of 40 %) and meets the
   others. Wave 2 chose the threads in its [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md), and
   [ADR-0125](../../adr/0125-the-default-is-economical-and-full-speed-is-fast.md), [ADR-0126](../../adr/0126-the-first-index-is-timed-at-full-speed.md), and
@@ -250,7 +250,7 @@ SPEC-0012-R9 names since v0.6 and nobody wrote: `webgpu_pack_allows_gpu_for_inde
   measures the CPU with it (SPEC-0012-R71)
 - [~] S4.2 Take the time apart: reading, extraction, drawing, OCR, embedding, writing, waiting; on the CPU and with the GPU. Write the result here, and split S4.3
   to S4.5 into steps of one commit
-- [ ] S4.7 A job ends when its work ends: a cancellation reaches the running job at once, without a thread for each job (D9)
+- [x] S4.7 A job ends when its work ends: a cancellation reaches the running job at once, without a thread for each job (D9)
 - [ ] S4.8 No read waits for the vector files: the writer publishes a commit before it applies it to them (D9, SPEC-0006-R83)
 - [ ] S4.3 The semantic lane prepares the next window while the model runs
 - [ ] S4.4 OCR draws the next page while the current one is read (makes R22 true, F5)
@@ -430,3 +430,4 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — S4.6 done: the factors for the batch of full speed are gone, and the test that asked for a larger window asks for the same one. All hardware-free checks pass (3,741 tests). Next: S4.2.
 - 2026-12-27 — llm:claude-opus-5-6 — S4.2, the tool: `modes --work engine` gets `--ocr` and `--stages`, and the lanes and the OCR get spans for the parts that had no name (SPEC-0003 v0.27, delegated review: accepted). The measurement follows.
 - 2026-12-27 — llm:claude-opus-5-6 — the first look with the tool of S4.2 changes the order of Wave 4 (D9): S4.7 and S4.8 are new and come first. SPEC-0006 v0.38 (R83, open) has the rule for S4.8; the reviewer refused its first text and accepted the corrected one.
+- 2026-12-27 — llm:claude-opus-5-6 — S4.7 done: no job starts a thread to watch its cancellation any more. A cancel and a stop reach the registered jobs at once, and a job that two folders wait for runs on when only one of them is cancelled. 1,177 tests of `seeky-engine` pass. The gain is measured with S4.8.

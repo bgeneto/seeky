@@ -1023,13 +1023,15 @@ impl Scheduler {
         }
         control.scopes.tell(|tracker| {
             if scope_covers(scope, &tracker.scope) {
-                control.cancel_keys(tracker.cancel());
+                control.hold_back(tracker.cancel());
             }
         });
         // Another scope can wait for the same jobs.
         control.scopes.tell(|tracker| {
             tracker.unless_ended(|state| state.keys.iter().for_each(|key| control.uncancel(key)));
         });
+        // Only now: a job that another scope waits for runs on.
+        control.stop_held_back();
         control.wake();
     }
 
