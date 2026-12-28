@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.4. S2.6, S2.7, and the data of S3.3 are being worked on in parallel (they touch other files). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S1.4. S2.6, S2.7, and S3.2 are being worked on in parallel (they touch other files). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -197,7 +197,7 @@ engine, with a transport that counts requests: `a_replaced_ocr_pack_in_use_is_up
 - [ ] S3.2 The parity of the pack: FP32 against the published INT8 files, and the processor against the card, on the redistributable
   pages of the fixture; the test with the real model and its reference move from the old pack to the new one; the page of the
   speed test is read by the new model
-- [ ] S3.3 The effect on search, with a new index for each model and nothing else different, on the processor, and a report:
+- [~] S3.3 The effect on search, with a new index for each model and nothing else different, on the processor, and a report:
   (a) the `dev` split of `sdc-desk` with pictures and code (45 scanned PDF files and 340 scanned pictures; 52 questions of the kind
   `scan`, which were made by a rule from text that the old model had read, so they favor the old model); (b) two questions for each
   of the 120 printed pages of the comparison, made by a rule from the **true** text, which favors neither. The rule is written down
@@ -335,6 +335,10 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S3.3, the tool, before the first run: `tools/seeky-bench/scripts/ocr_search.py` has the rule of the questions
+  (b) in its first lines and makes 240 questions for the 120 pages (33 were made again because another text had all their words). The interval draws pages,
+  not questions, because the two questions of a page depend on each other. The questions and the pages stay outside the repository. `sdc-desk` was
+  built again and has the hash that its questions ask for.
 - 2026-12-27 — llm:claude-opus-5-6 — S3.1 done: `stage_pack` builds the pack from the published INT8 files at the full revision
   `09471fb1612668491f9904a14e0407e76d7aaae8`. In a new environment with the pinned versions (onnx 1.19.1) it gave twice the same bytes as
   the files that were measured (made with onnx 1.24.0). The NOTICE also has the credits that the source asks for its training data.
