@@ -10,8 +10,10 @@
 
 ## Current state
 
-- **Next:** S1.1 (its index is being made); S2.1 can be made meanwhile, because it is right without the new pack
-- **Work in progress:** none
+- **Next:** wait for the word of the maintainer on D2. Publish: S2.3, then S3.1. Leave it out: this plan ends, and D2 says what of its code stays
+- **Work in progress:** two `wip` commits on this branch. The first has S2.1 and S2.2: finished and reviewed, the tests of
+  `seeky-provision` pass, the whole workspace is not tested yet. The second has the recipe, its test, and the privacy text of S3.1; the
+  manifest is not changed. One test of the recipes fails until it is
 - **Verify before continuing:** `cargo test -p seeky-provision`
 - **Notes for the next agent:** never change the `revision` or the `space_id` of the model: every vector would be made again
 
@@ -98,7 +100,7 @@ What the user of an earlier version sees:
 
 ### Wave 1 — The evidence and the rule
 
-- [~] S1.1 The effect of the value on search: a run with and one without it over one index, and a report
+- [x] S1.1 The effect of the value on search: a run with and one without it over one index, and a report
 - [x] S1.2 ADR-0133 and the text of SPEC-0013 (R48, R51, R52), accepted by a reviewer who did not write them; R51 and R52 are `Open`
   until their tests exist
 
@@ -193,9 +195,26 @@ None.
 - The question waited in the maintainer queue since `2026-12-25-search-ranking`. The maintainer: publish the text model with the
   value `usual_cosine_range`, for 0.8.0. This covers the asset release `assets-stable-2026.12.28.2`
 
+### D2 — Whether to publish a value without a measured gain (2026-12-28)
+
+- By: open, for the maintainer
+- The limits of S1.1 hold, so the value does no harm. But the reason for D1 was that it improves the order of short lists, and the report
+  does not show that: of 530 short lists 16 change their order, none its first result, and no question scores differently. Full lists are a
+  tie (+0.06 points, −0.03 to +0.19). An asset release is public and stays, so it waits for a new word.
+- Recommendation: leave it out of 0.8.0. The program that is on `main` is then the one to test, and S2.1 and S2.2 can come
+  with the next version of a pack that needs them.
+
+### D3 — Two small gaps of S2.1 stay (2026-12-28)
+
+- By: llm:claude-opus-5-6
+- `DownloadPlanned` is too low when a file that was counted as present turns out to be damaged, and `split_webgpu_companion` counts
+  the whole companion pack when a part of it is taken from an installed one. Both only change a number that is shown.
+
 ## Log
 
 - 2026-12-28 — llm:claude-opus-5-6 — plan written on the word of the maintainer.
 - 2026-12-28 — llm:claude-opus-5-6 — S1.2 done. The first review found three gaps: the clean-up could remove the folder of the running
   model, a pack with two damaged files had no way out, and the way back was wrong. All are repaired, and the second review accepted the plan,
   ADR-0133, and SPEC-0013 0.14, on the condition that S1.1 holds its limits.
+- 2026-12-28 — llm:claude-opus-5-6 — S1.1 done: the limits hold, and no gain is shown
+  ([report](../../benchmarks/results/2026-12-28-usual-meaning-range/report.md)). D2 is asked. S2.1 and S2.2 are finished and wait as `wip`.
