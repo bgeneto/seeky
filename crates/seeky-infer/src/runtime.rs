@@ -336,6 +336,8 @@ impl ModelRegistry {
             reranker_dir,
             ocr_dir,
             min_improvement,
+            crate::cpu::cpu_topology(),
+            &crate::cpu::SystemPlacer,
         )
     }
 
@@ -1999,9 +2001,10 @@ mod tests {
     use crate::tokens::{FakeTokenizer, TokenizerBackend};
     use seeky_core::{
         CancelToken, CoreChoice, FallbackReason, GovernorHint, ProviderPolicy, ProviderState,
-        SessionConfig, ThreadPlacement, ThreadQuality,
+        SessionConfig, ThreadPlacement, ThreadPlacer, ThreadQuality,
     };
     use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use std::thread::ThreadId;
 
     /// Rewrite the first variant's `providers` list in a generated model dir.
     fn rewrite_variant_providers(model_dir: &Path, providers: &[&str]) {
@@ -2237,9 +2240,9 @@ mod tests {
         }
     }
 
-    /// A configuration as the engine makes it in `mode` on a made-up
-    /// processor: 2 performance cores with 2 threads each and 8 efficient ones.
-    fn planned_config(mode: seeky_core::GovernorMode) -> SessionConfig {
+    /// A made-up processor: 2 performance cores with 2 threads each and 8
+    /// efficient ones.
+    fn made_up_hybrid() -> seeky_core::CpuTopology {
         let cpu = |number: u8, core: u32, class: u8| seeky_core::LogicalCpu {
             id: u32::from(number),
             group: 0,
@@ -2249,8 +2252,12 @@ mod tests {
         };
         let performance = (0..4).map(|number| cpu(number, u32::from(number / 2), 1));
         let efficient = (4..12).map(|number| cpu(number, u32::from(number), 0));
-        let topology = seeky_core::CpuTopology::new(performance.chain(efficient).collect());
-        let plan = seeky_core::thread_plan(&topology, mode, seeky_core::Processor::Cpu);
+        seeky_core::CpuTopology::new(performance.chain(efficient).collect())
+    }
+
+    /// A configuration as the engine makes it in `mode` on that processor.
+    fn planned_config(mode: seeky_core::GovernorMode) -> SessionConfig {
+        let plan = seeky_core::thread_plan(&made_up_hybrid(), mode, seeky_core::Processor::Cpu);
         SessionConfig {
             indexing_intra_op_threads: plan.threads,
             indexing_placement: plan.placement,
@@ -2425,6 +2432,132 @@ mod tests {
                 (Workload::Indexing, ProviderKind::WebGpu)
             ]
         );
+    }
+
+    /// The place that each thread asked for.
+    #[derive(Default)]
+    struct NotingPlacer(Mutex<Vec<(ThreadId, ThreadPlacement)>>);
+
+    impl ThreadPlacer for NotingPlacer {
+        fn place(&self, placement: ThreadPlacement) -> bool {
+            self.0
+                .lock()
+                .expect("asked")
+                .push((std::thread::current().id(), placement));
+            true
+        }
+
+        fn current_core(&self) -> Option<CoreChoice> {
+            None
+        }
+    }
+
+    type Runs = Arc<Mutex<Vec<(Workload, ThreadId)>>>;
+
+    /// Notes the thread of each run.
+    struct NotingRunner {
+        inner: FakeRunner,
+        workload: Workload,
+        runs: Runs,
+    }
+
+    impl SessionRunner for NotingRunner {
+        fn run(
+            &mut self,
+            inputs: &[crate::session::NamedTensor],
+            outputs: &[seeky_core::TensorSpec],
+        ) -> Result<Vec<crate::session::NamedTensor>> {
+            self.runs
+                .lock()
+                .expect("runs")
+                .push((self.workload, std::thread::current().id()));
+            self.inner.run(inputs, outputs)
+        }
+
+        fn reconfigure(&mut self, limits: SessionLimits) -> Result<()> {
+            self.inner.reconfigure(limits)
+        }
+    }
+
+    // SPEC-0012-R71
+    #[test]
+    fn the_speed_test_measures_the_cpu_at_full_speed() {
+        use crate::ocr_detrec::tests::{ocr_manifest_value, write_ocr_dir};
+
+        let runs = Runs::default();
+        let factory = FakeFactory::new({
+            let runs = Arc::clone(&runs);
+            move |spec: &SessionSpec| {
+                Ok(Box::new(NotingRunner {
+                    inner: FakeRunner::embedding(spec.provider, spec.workload, 8),
+                    workload: spec.workload,
+                    runs: Arc::clone(&runs),
+                }))
+            }
+        });
+        let specs = Arc::clone(&factory.specs);
+        let dir = TestDir::new("speed-test-threads");
+        let (registry, _, _) = registry_in(&dir.path().join("ort"), factory, 512);
+        let model = crate::test_support::write_fake_parity_model(&dir, "model");
+        // The fake sessions cannot read a page, so OCR is loaded and tried on
+        // the CPU only.
+        let ocr = write_ocr_dir(&dir, &ocr_manifest_value());
+
+        // 2 performance cores with 2 threads each and 8 efficient ones.
+        let topology = made_up_hybrid();
+        let full = seeky_core::thread_plan(
+            &topology,
+            seeky_core::GovernorMode::FullSpeed,
+            seeky_core::Processor::Cpu,
+        );
+        assert_eq!(full.threads, 10);
+        let placer = NotingPlacer::default();
+        crate::benchmark::run_provider_benchmark(
+            &registry,
+            &model,
+            None,
+            Some(&ocr),
+            0.15,
+            &topology,
+            &placer,
+        )
+        .expect("speed test");
+
+        let specs = specs.lock().expect("specs");
+        for spec in specs.iter() {
+            match spec.workload {
+                Workload::Indexing => {
+                    assert_eq!(spec.intra_op_threads, full.threads);
+                    assert_eq!(spec.placement, full.placement);
+                }
+                Workload::Query => {
+                    let search = SessionConfig::default().query_intra_op_threads;
+                    assert_eq!(spec.intra_op_threads, search);
+                    assert_eq!(spec.placement, ThreadPlacement::default());
+                }
+            }
+        }
+        let cpu_indexing = specs
+            .iter()
+            .filter(|spec| {
+                spec.provider == ProviderKind::Cpu && spec.workload == Workload::Indexing
+            })
+            .count();
+        assert_eq!(cpu_indexing, 3, "the text model, and both sessions of OCR");
+
+        // The thread that measures indexing is placed, and no other one.
+        let asked = placer.0.lock().expect("asked");
+        assert!(asked.iter().all(|(thread, placement)| {
+            *thread != std::thread::current().id() && *placement == full.placement
+        }));
+        let runs = runs.lock().expect("runs");
+        for workload in [Workload::Query, Workload::Indexing] {
+            let mut of_workload = runs.iter().filter(|run| run.0 == workload).peekable();
+            assert!(of_workload.peek().is_some());
+            assert!(of_workload.all(|run| {
+                asked.iter().any(|(thread, _)| *thread == run.1) == (workload == Workload::Indexing)
+            }));
+        }
     }
 
     // SPEC-0012-R50: the speed test's probe sessions are not the provider that

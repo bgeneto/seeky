@@ -1160,9 +1160,6 @@ fn process_batch(
             if inner.hooks.fail_point == Some(FailPoint::AfterSqliteCommit) {
                 std::process::abort();
             }
-            if !inner.exit.stopping() {
-                apply_external(inner, state);
-            }
             if lifecycle_changed && state.counting.next.is_none() {
                 // A new generation has files to count.
                 state.counting.schedule(Duration::ZERO);
@@ -1204,12 +1201,35 @@ fn process_batch(
                     );
                 }
             }
-            // What is committed has to be told, also at an exit.
-            inner.exit.allow_stop(false);
+            // No read waits while the files of an index are written, unless
+            // that may build one anew under the files that a search has open
+            // (SPEC-0006-R83).
+            let (has_rows, may_rebuild) = match inner.external.as_deref() {
+                Some(applier) => {
+                    generations::queued_instances(&state.conn).map_or((true, true), |queued| {
+                        let held = queued.iter().all(|&instance| applier.holds_open(instance));
+                        (!queued.is_empty(), !held)
+                    })
+                }
+                None => (false, false),
+            };
+            if !may_rebuild {
+                publish_commit(inner, state);
+                inner.announce_commit(crate::CommitStep::Visible);
+                inner.exit.allow_stop(true);
+            }
+            if !inner.exit.stopping() {
+                apply_external(inner, state);
+            }
             // Publish before resolving: after a submission resolves, every new
             // read snapshot must observe the write (SPEC-0006-R8).
-            crate::publish(inner, &state.conn, state.commit_seq);
-            inner.announce_commit(crate::CommitStep::Visible);
+            if may_rebuild || has_rows {
+                publish_commit(inner, state);
+            }
+            if may_rebuild {
+                inner.announce_commit(crate::CommitStep::Visible);
+            }
+            inner.exit.allow_stop(false);
             // A lifecycle event is only true once its transaction committed.
             for event in events {
                 inner.emit(&event);
@@ -1426,6 +1446,13 @@ fn commit_batch(
     }
     inner.commit_seq.store(new_seq.0, Ordering::SeqCst);
     Ok(new_seq)
+}
+
+/// Tell new readers of the last commit. What is committed has to be told, also
+/// at an exit.
+fn publish_commit(inner: &StoreInner, state: &WriterState) {
+    inner.exit.allow_stop(false);
+    crate::publish(inner, &state.conn, state.commit_seq);
 }
 
 fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
@@ -3553,6 +3580,8 @@ mod tests {
     use seeky_core::FileId;
     use std::collections::VecDeque;
     use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::channel;
 
     fn reply() -> Sender<Result<ChangeSeq>> {
@@ -3872,5 +3901,252 @@ mod tests {
             "an unrelated document is farther than a one-token edit"
         );
         assert_eq!(document_simhash(""), 0, "no tokens is the missing key");
+    }
+
+    // SPEC-0006-R83: when a commit becomes visible.
+
+    const HELD: i64 = 900;
+    const OTHER: i64 = 901;
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// An index outside SQLite whose apply lasts until the test ends it.
+    struct HeldApply {
+        /// The instances that it holds open.
+        holds: Vec<i64>,
+        entered: Mutex<Sender<()>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        applied: AtomicBool,
+    }
+
+    impl crate::ExternalIndexApplier for HeldApply {
+        fn apply(
+            &self,
+            _instance_id: i64,
+            _entries: &[crate::OutboxEntry],
+        ) -> std::result::Result<(), seeky_core::IndexError> {
+            let _ = self.entered.lock().unwrap().send(());
+            // Ends with a word of the test, or when it drops its end.
+            let _ = self.release.lock().unwrap().recv();
+            self.applied.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn holds_open(&self, instance_id: i64) -> bool {
+            self.holds.contains(&instance_id)
+        }
+    }
+
+    struct Held {
+        dir: tempfile::TempDir,
+        store: crate::Store,
+        applier: Arc<HeldApply>,
+        entered: std::sync::mpsc::Receiver<()>,
+        release: Sender<()>,
+    }
+
+    impl Held {
+        fn open(holds: &[i64]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let (entered_sender, entered) = channel();
+            let (release, released) = channel();
+            let applier = Arc::new(HeldApply {
+                holds: holds.to_vec(),
+                entered: Mutex::new(entered_sender),
+                release: Mutex::new(released),
+                applied: AtomicBool::new(false),
+            });
+            let store = crate::Store::open_with(
+                crate::StoreConfig::new(dir.path()),
+                Arc::new(crate::VolumeDiskSpace::new(dir.path())),
+                crate::TestHooks {
+                    external: Some(applier.clone()),
+                    high_df_min_passages: Some(1),
+                    ..crate::TestHooks::default()
+                },
+            )
+            .unwrap();
+            Self {
+                dir,
+                store,
+                applier,
+                entered,
+                release,
+            }
+        }
+
+        fn database(&self) -> Connection {
+            crate::open_write_connection(&self.dir.path().join("seeky.db")).unwrap()
+        }
+
+        /// Leave a row for `instance`, which the apply of the next commit takes.
+        fn queue(&self, instance: i64) {
+            let database = self.database();
+            database
+                .execute(
+                    "INSERT INTO index_instances(
+                       id, kind, backend, backend_version, build_key, space_key, location, state)
+                     VALUES (?1, 'vector', 'held', 1, ?1, 'space', 'held', 'ready')",
+                    [instance],
+                )
+                .unwrap();
+            database
+                .execute(
+                    "INSERT INTO index_outbox(seq, instance_id, unit_kind, unit_id, op)
+                     VALUES (1, ?1, 'passage', 1, 'delete')",
+                    [instance],
+                )
+                .unwrap();
+        }
+
+        fn add_folder(&self) -> Pending<ChangeSeq> {
+            let path = self.dir.path().join("corpus");
+            self.store
+                .writer()
+                .submit(WriteCommand::AddRoot {
+                    path: path.to_string_lossy().into_owned(),
+                })
+                .unwrap()
+        }
+
+        /// The commit that new readers are told of.
+        fn published(&self) -> Arc<crate::PublishedSnapshots> {
+            self.store.inner.published.read().unwrap().clone()
+        }
+
+        /// How often a commit was said to be visible.
+        fn told(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+            let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = Arc::clone(&told);
+            self.store.on_commit(move |step| {
+                if step == crate::CommitStep::Visible {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            told
+        }
+    }
+
+    #[test]
+    fn a_read_does_not_wait_for_an_index_outside_sqlite() {
+        let held = Held::open(&[HELD]);
+        held.queue(HELD);
+        let told = held.told();
+        let added = held.add_folder();
+        held.entered.recv_timeout(WAIT).unwrap();
+
+        let snapshot = held.store.read().expect("a read during the apply");
+        assert_eq!(snapshot.list_roots().unwrap().len(), 1);
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+        drop(snapshot);
+        let during = held.published();
+
+        held.release.send(()).unwrap();
+        let commit = added.wait().unwrap();
+        let after = held.published();
+        assert!(!Arc::ptr_eq(&during, &after), "published again");
+        assert_eq!(after.commit_seq, commit);
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_submission_resolves_after_the_index_outside_sqlite() {
+        let held = Held::open(&[HELD]);
+        held.queue(HELD);
+        let added = held.add_folder();
+        held.entered.recv_timeout(WAIT).unwrap();
+
+        assert!(matches!(
+            added.receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        held.release.send(()).unwrap();
+        added.wait().unwrap();
+        assert!(held.applier.applied.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_commit_is_published_after_an_apply_that_may_rebuild_the_index() {
+        // Of the two instances with rows, the second is not held open.
+        let held = Held::open(&[HELD]);
+        held.queue(HELD);
+        held.queue(OTHER);
+        let told = held.told();
+        let before = held.published();
+        let added = held.add_folder();
+        held.entered.recv_timeout(WAIT).unwrap();
+
+        assert!(Arc::ptr_eq(&before, &held.published()));
+        assert_eq!(told.load(Ordering::SeqCst), 0);
+
+        drop(held.release);
+        let commit = added.wait().unwrap();
+        assert_eq!(
+            held.store.inner.published.read().unwrap().commit_seq,
+            commit
+        );
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_word_sets_are_refreshed_before_a_commit_is_published() {
+        let held = Held::open(&[HELD]);
+        let defaults = crate::BackendDefaults::default();
+        held.store
+            .ensure_text_generation(seeky_core::GenerationRecipe {
+                format: seeky_core::GenerationRecipe::FORMAT,
+                channel: seeky_core::ChannelId::text(),
+                space: None,
+                chunking_key: Some(crate::TEXT_CHUNKING_KEY.to_string()),
+                lexical: Some(defaults.lexical),
+                filename: Some(defaults.filename),
+                vectors: Vec::new(),
+            })
+            .unwrap();
+        held.add_folder().wait().unwrap();
+        let (root_id, lexical): (String, i64) = held
+            .database()
+            .query_row(
+                "SELECT (SELECT id FROM roots),
+                        (SELECT id FROM index_instances WHERE kind = 'lexical')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        held.queue(HELD);
+        let sets = held.store.inner.high_df.clone();
+        assert!(sets.terms_for(lexical).is_none());
+        let seen = Arc::new(Mutex::new(None));
+        let at_publication = Arc::clone(&seen);
+        held.store.on_commit(move |step| {
+            if step == crate::CommitStep::Visible {
+                let set = sets.terms_for(lexical).is_some();
+                at_publication.lock().unwrap().get_or_insert(set);
+            }
+        });
+
+        let WriteCommand::CommitFile {
+            mut file,
+            passages,
+            jobs_done,
+        } = file_with(3)
+        else {
+            panic!("a file");
+        };
+        file.root_id = root_id;
+        file.path = held.dir.path().join("corpus").join("file.txt");
+        let committed = held
+            .store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file,
+                passages,
+                jobs_done,
+            })
+            .unwrap();
+        held.entered.recv_timeout(WAIT).unwrap();
+
+        assert_eq!(*seen.lock().unwrap(), Some(true));
+        held.release.send(()).unwrap();
+        committed.wait().unwrap();
     }
 }

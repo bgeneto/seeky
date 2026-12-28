@@ -5,18 +5,17 @@
 - **Approved:** maintainer, in chat, 2026-12-27 (with the recommended answers to Q1 and Q2; see D1 and D2)
 - **Updated:** 2026-12-27
 - **Branch:** plan/2026-12-27-economical-and-full-speed-modes
-- **Records:** ADR-0125 (the modes), ADR-0126 (the measure of I3), ADR-0127 (the time for a file), SPEC-0001 (§5.3), SPEC-0003 (the CLI), SPEC-0005 (the row of I3), SPEC-0007 (R2, R3, R4, R32, R56, R77, R78, §4.3, §4.7, §5.8), SPEC-0008 (R10), SPEC-0009 (R22), SPEC-0012 (R8, R9, R56, R71), SPEC-0014 (R83), SPEC-0017 (R18)
+- **Records:** ADR-0125 (the modes), ADR-0126 (the measure of I3), ADR-0127 (the time for a file), SPEC-0001 (§5.3), SPEC-0003 (the CLI), SPEC-0005 (the row of I3), SPEC-0006 (R83, §5.1), SPEC-0007 (R2, R3, R4, R32, R56, R77, R78, §4.3, §4.7, §5.8), SPEC-0008 (R10), SPEC-0009 (R22), SPEC-0012 (R8, R9, R56, R71), SPEC-0014 (R83), SPEC-0017 (R18)
 
 ## Current state
 
-- **Next:** S4.1, after the pull request of Wave 3 is merged. Wave 3 is measured
-  ([report](../../benchmarks/results/2026-12-27-economical-default/report.md)): the default misses its target for the power (54 % instead of 40 %) and meets the others. All steps of Wave 3 are done, so all indexing work
-  follows the thread plan, and the lanes check where it runs. Wave 2 chose the threads in its [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md), and
+- **Next:** the measurement of S4.2 in a quiet window, before and after S4.7 and S4.8 (D9). Waves 1 to 3 are in `main`. The default is measured
+  ([report](../../benchmarks/results/2026-12-27-economical-default/report.md)): it misses its target for the power (54 % instead of 40 %) and meets the
+  others. Wave 2 chose the threads in its [report](../../benchmarks/results/2026-12-27-indexing-modes/report.md), and
   [ADR-0125](../../adr/0125-the-default-is-economical-and-full-speed-is-fast.md), [ADR-0126](../../adr/0126-the-first-index-is-timed-at-full-speed.md), and
-  [ADR-0127](../../adr/0127-a-slower-core-gets-more-time-for-a-file.md) are Accepted. These requirements are still Open: SPEC-0012-R71 (S4.1), SPEC-0007-R3
-  (S4.6), and SPEC-0009-R22.
+  [ADR-0127](../../adr/0127-a-slower-core-gets-more-time-for-a-file.md) are Accepted. Still Open: SPEC-0009-R22 (S4.4).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-core -p seeky-infer -p seeky-bench`
+- **Verify before continuing:** `cargo test -p seeky-store -p seeky-engine -p seeky-bench`
 - **Notes for the next agent:**
   - Line numbers in this plan are those of `f6633d09`.
   - `SessionSpec.intra_op_threads` is the CPU budget of the workload. Only `thread_settings` (`crates/seeky-infer/src/session.rs`) turns it into what a real
@@ -27,15 +26,16 @@
     while another program builds. `--work engine` measures the modes of the product as they are; `--work text` and `ocr` measure a candidate (D5).
   - On a processor with one class `modes` reports the power but not the clock that the table of the checks promises. The desktop here cannot show whether
     that is needed. Decide it when S5.2 has such a computer.
+  - `seeky-bench modes --work engine --stages` says what each thread did with its time (S4.2). `index.extract` on a lane is its wait for the thread of the
+    parser, `index.fast.commit` contains the wait for the store, and `store.write_batch` is the time in which the store writes. No span names the wait for a search.
   - Measure with no build running on the machine. The first attempts of this plan were lost to builds of other agents. With a quiet machine, 24 cases with
     3 accepted runs each took 15 minutes, and the 12 runs of S5 took 5.
   - S3.4: the sample of the thread that asks is right for 4 to 8 threads, and says too much for 16 (report, section 3). Use it for the default mode only.
   - To test the application itself: build it with an identifier of its own, choose WebGPU, and give it scans. With the automatic choice and no speed test
     both modes run on the CPU, so nothing changes its processor (the first run of Wave 3 showed only that).
   - The amendments of Wave 3 are reviewed and accepted: SPEC-0007 v0.40, SPEC-0008 v0.30, SPEC-0009 v0.18, SPEC-0012 v0.21, ADR-0127.
-  - Found on the way, not a part of this plan: nothing in the engine calls `run_bounded_raster` (`crates/seeky-extract/src/ocr/guard.rs`), so the time limit of
-    SPEC-0009-R18 for one page exists only in the tests of that file. The engine draws pages directly (`indexing/ocr_lane.rs`) and looks at the clock only
-    between two pages. It needs work of its own after Wave 3 is merged.
+  - Full speed does not name the performance cores with CPU Sets: it asks for high quality of service, and Windows fills these cores first. S5.1 reports the
+    share. The measurement of SPEC-0012-R5 when a model is first loaded has no caller in the product; only the speed test measures.
 
 ## Context and goal
 
@@ -246,20 +246,29 @@ SPEC-0012-R9 names since v0.6 and nobody wrote: `webgpu_pack_allows_gpu_for_inde
 
 ### Wave 4 — A full speed that is fast
 
-- [ ] S4.1 The plan of full speed: performance cores first, high quality of service, normal priority, the thread count of S2.5; the speed test
+- [x] S4.1 The plan of full speed: performance cores first, high quality of service, normal priority, the thread count of S2.5; the speed test
   measures the CPU with it (SPEC-0012-R71)
-- [ ] S4.2 Take the time apart: reading, extraction, drawing, OCR, embedding, writing, waiting; on the CPU and with the GPU. Write the result here, and split S4.3
+- [~] S4.2 Take the time apart: reading, extraction, drawing, OCR, embedding, writing, waiting; on the CPU and with the GPU. Write the result here, and split S4.3
   to S4.5 into steps of one commit
+- [x] S4.7 A job ends when its work ends: a cancellation reaches the running job at once, without a thread for each job (D9)
+- [x] S4.8 No read waits for the vector files: the writer publishes a commit before it applies it to them (D9, SPEC-0006-R83)
 - [ ] S4.3 The semantic lane prepares the next window while the model runs
 - [ ] S4.4 OCR draws the next page while the current one is read (makes R22 true, F5)
 - [ ] S4.5 The fast lane extracts several files at a time
-- [ ] S4.6 Remove the larger batch of full speed (F4)
+- [x] S4.6 Remove the larger batch of full speed (F4)
 
-**Acceptance:** the column "Full speed" of the targets. The default mode is unchanged by S4.3 to S4.5, which work only in full speed.
+**Order:** S4.7 and S4.8 come before S4.3 to S4.5, and S4.2 is measured again after them. What still shows a wait then decides whether S4.3 to S4.5 are needed.
+
+**Acceptance:** the column "Full speed" of the targets. The default mode is unchanged by S4.3 to S4.5, which work only in full speed. S4.7 and S4.8 take
+away waits in both modes; the energy for 1,000 files does not rise in the default mode.
 **Tests:** `full_speed_places_indexing_threads`, `the_speed_test_measures_the_cpu_at_full_speed`, `full_speed_does_not_change_the_batch`,
 `the_next_window_is_prepared_while_the_model_runs`, `a_prepared_window_is_dropped_when_its_file_changes`,
 `parallel_extraction_keeps_the_order_of_priority` (property test), `parallel_extraction_respects_memory_pressure`,
-`full_speed_reads_two_pages_ahead`, `leaving_full_speed_ends_the_extra_workers`; the existing replay and crash tests of the lanes pass unchanged.
+`full_speed_reads_two_pages_ahead`, `leaving_full_speed_ends_the_extra_workers`; for S4.7 `a_job_does_not_wait_for_the_watch_on_its_cancellation`,
+`a_cancellation_reaches_the_running_job_at_once`, `a_cancellation_during_the_start_of_a_job_is_not_lost`, `a_stop_cancels_every_running_job`; for S4.8
+`a_read_does_not_wait_for_an_index_outside_sqlite`, `a_submission_resolves_after_the_index_outside_sqlite`,
+`a_commit_is_published_after_an_apply_that_may_rebuild_the_index`, `the_word_sets_are_refreshed_before_a_commit_is_published`,
+`a_number_used_again_does_not_pass_the_filter_of_another_file`, `a_job_is_in_flight_until_its_commit_resolves`; the existing replay and crash tests of the lanes pass unchanged.
 
 ### Wave 5 — Close
 
@@ -275,7 +284,8 @@ SPEC-0012-R9 names since v0.6 and nobody wrote: `webgpu_pack_allows_gpu_for_inde
 - `crates/seeky-core/src/`: `indexing.rs`, `infer.rs`, `provider.rs`, a new module for the topology and the plan
 - `crates/seeky-infer/src/`: `session.rs`, `embedder.rs`, `runtime.rs`, `ocr.rs`, `ocr_detrec/`, `provider/probe.rs`, `provider/pace.rs`, a new module that
   places threads
-- `crates/seeky-engine/src/`: `engine.rs`, `provider.rs`, `diagnostics.rs`, `indexing/{governor,control,lanes,scheduler,ocr,ocr_lane,reconcile}.rs`
+- `crates/seeky-engine/src/`: `engine.rs`, `provider.rs`, `diagnostics.rs`, `indexing/{governor,control,lanes,scheduler,ocr,ocr_lane,reconcile}.rs`, `indexing/mod.rs`
+- `crates/seeky-store/src/`: `writer.rs`, `lib.rs` (S4.8)
 - `tools/seeky-bench/`: a new command and one script
 - `apps/desktop/`: `src-tauri/src/diagnostics.rs`, the page of Diagnostics, `src/i18n/locales/{en,pt}.json`
 - `docs/`: two ADRs, the specs named above, `docs/architecture/indexing.md`, `docs/user/`, `CHANGELOG.md`
@@ -305,6 +315,24 @@ Rollback: Waves 1, 3, and 4 are reverts without data. The switch of the card bri
 None. Q1 and Q2 were answered with the approval (D1, D2).
 
 ## Decisions
+
+### D9 — What comes first in Wave 4? (2026-12-27)
+
+- By: llm:claude-opus-5-6
+- Options: build S4.3 to S4.5 as planned; first take away the two waits that the first look of S4.2 found
+- Chosen: the second. In a run of the whole engine at full speed on the processor (1,013 files, 13 to 19 s, a computer that was not quiet) the lanes did
+  not lack work, they waited:
+  - Each file waited about 8 ms for nothing. `cancel_token` starts a thread for each job that looks every 10 ms whether the job is cancelled, and the end
+    of the job waits until that thread wakes up. That was 7.5 s of the fast lane, and a part of each batch of the semantic lane
+  - After a commit the writer first writes the vector files, with several flushes to the disk, and only then publishes the commit. Until then each read
+    finds a database that is newer than the published state, sleeps, and tries again. The writer spent 5 to 11 s there, and each lane waited 2.5 to 9 s.
+    A search waits there too, so this is a part of the missed S5
+  - Both cost time in both modes and are no question of full speed. To build parallel work around them would hide them
+- S4.8 needs an amendment of SPEC-0006 (R83, §5.1). A search between the two publications can miss the vectors of the newest commit for some milliseconds;
+  after a crash it can already happen that the vector files are behind. The review of R83 found two things: an apply can rebuild the files in place, so
+  such a commit is published after it, as today; and a row of the vector files can name the file that had the number of a passage before. The filter
+  for a folder trusted that row, which can already go wrong today when a search began before the commit. It goes by SQLite now
+- Revert: one commit each
 
 ### D8 — May a file miss its time limit because the default mode reads it on a slower core? (2026-12-27)
 
@@ -398,3 +426,10 @@ None. Q1 and Q2 were answered with the approval (D1, D2).
 - 2026-12-27 — llm:claude-opus-5-6 — Wave 3 measured in the whole engine. Default on the CPU: 38 W instead of 69 W, 649 J instead of 824 J for 1,000 files, 98 % of the work on efficient cores, 57.9 instead of 82.7 files/s. With WebGPU the card stays within 3 W of idle. The power misses its target of 40 % of before, because the old default waited much of the time in the engine. S5 in the default mode went from 2.6 to 2.3 and from 2.5 to 2.0 (budget 1.5). Full speed is as before; Wave 4 has to change that. A code review of the wave found nothing that blocks and some rare races around the OCR engine, which are being repaired.
 - 2026-12-27 — llm:claude-opus-5-6 — The findings of the code review are repaired, each with a test that failed before, except one: a change during `load_installed_ocr` now releases the engine again, and no test shows it, because that needs a made-up OCR pack. Left alone: full speed can end with one job waiting when the last commit of the fast lane and the rest of the semantic lane meet within microseconds. The job runs in the default mode then.
 - 2026-12-27 — llm:claude-opus-5-6 — Wave 3 is tested. The new test `a_release_that_waited_for_a_load_is_announced` could wait without end (4 of 19 runs): after the release the pass may load a second time, and the made-up load let only the first one go on. It is repaired (300 runs), and the rest was repeated to look for others: the tests of the engine library 10 times, `thread_plan` 20 times. Because a test that hangs can mean an application that hangs, the release application itself, with the real models, OCR, and the card, read 336 pages of scans, pictures, and text while the mode, the switch, and the processor changed 126 times in 100 s: nothing stopped, no file failed, every page is found by its own word, as without the changes, and the log has no warning. With WebGPU chosen, 50 searches around 10 changes of the mode took 30 ms (median) and at most 242 ms; the choice of another processor in Settings still costs the next search about 1 s, as before, and one search among 34 such choices waited 6.2 s. At rest the application uses no processor time. Diagnostics and Performance were looked at in English with the light theme and in Portuguese with the dark one. The tests with hardware pass, except `ppocrv6_tiny_matches_the_reference_runtime`, which failed before this plan.
+- 2026-12-27 — llm:claude-opus-5-6 — the maintainer asked for Waves 4 and 5, beside the plan `2026-12-27-sumoocr-default` in its own worktree. S4.1 done: all indexing work already followed the plan of full speed since Wave 3; now the speed test measures the processor with it too, in a thread of its own that ends with the measurement. Next: S4.2; S4.6 is done with it, because it needs no measurement.
+- 2026-12-27 — llm:claude-opus-5-6 — S4.6 done: the factors for the batch of full speed are gone, and the test that asked for a larger window asks for the same one. All hardware-free checks pass (3,741 tests). Next: S4.2.
+- 2026-12-27 — llm:claude-opus-5-6 — S4.2, the tool: `modes --work engine` gets `--ocr` and `--stages`, and the lanes and the OCR get spans for the parts that had no name (SPEC-0003 v0.27, delegated review: accepted). The measurement follows.
+- 2026-12-27 — llm:claude-opus-5-6 — the first look with the tool of S4.2 changes the order of Wave 4 (D9): S4.7 and S4.8 are new and come first. SPEC-0006 v0.38 (R83, open) has the rule for S4.8; the reviewer refused its first text and accepted the corrected one.
+- 2026-12-27 — llm:claude-opus-5-6 — S4.7 done: no job starts a thread to watch its cancellation any more. A cancel and a stop reach the registered jobs at once, and a job that two folders wait for runs on when only one of them is cancelled. 1,177 tests of `seeky-engine` pass. The gain is measured with S4.8.
+- 2026-12-27 — llm:claude-opus-5-6 — S4.8 done, SPEC-0006-R83 is Implemented: a commit can be read before the vector files are written, when the writer holds them open. A search in a folder goes by the file that SQLite names. The writer never uses the number of a passage again, so for passages this only guards the rule; `visual_units` could, but nothing writes them yet. 974 tests of `seeky-store` and `seeky-search` and 1,178 of `seeky-engine` pass. Not built: a condition variable instead of the sleep of 1 ms in `Store::read`, which would save at most 1 ms for each wait that is left.
+- 2026-12-27 — llm:claude-opus-5-6 — `modes.py` can run another build for one case, so that before and now take turns in one session. First look after S4.7 and S4.8, one run each on a computer that was not quiet: the model works in 87 % to 93 % of the time with text and PDF files, on the processor and on the card; with scans the lane draws for 7 % of the time. So S4.4 is worth its work. S4.3 and S4.5 wait for the measurement of S4.2.

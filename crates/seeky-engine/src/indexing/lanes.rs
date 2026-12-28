@@ -384,6 +384,7 @@ impl FileLaneExecutor {
         path: &Path,
         metadata: &std::fs::Metadata,
     ) -> Result<(), seeky_store::StoreError> {
+        let _span = tracing::debug_span!("index.fast.commit").entered();
         let mut row = crate::indexer::file_row(path, metadata);
         // SPEC-0007-R62: a skip row carries its format's recipe, so a later
         // bump retries it once and an unchanged recipe does not.
@@ -614,12 +615,13 @@ impl FileLaneExecutor {
                 jobs_done,
             }
         };
-        match self
-            .store
-            .writer()
-            .submit(command)
-            .and_then(seeky_store::Pending::wait)
-        {
+        let committed = tracing::debug_span!("index.fast.commit").in_scope(|| {
+            self.store
+                .writer()
+                .submit(command)
+                .and_then(seeky_store::Pending::wait)
+        });
+        match committed {
             Ok(_) => {
                 let outcome = JobOutcome::Done {
                     passages: count,
@@ -783,6 +785,8 @@ impl FileLaneExecutor {
         ocr: Option<seeky_core::OcrJobSummary>,
         skip_ids: &std::collections::HashSet<seeky_core::JobId>,
     ) -> super::BatchExecution {
+        // Up to the first window.
+        let preparing = tracing::debug_span!("index.semantic.prepare").entered();
         let ocr_partial = ocr
             .as_ref()
             .is_some_and(|summary| summary.pages_deferred > 0);
@@ -998,6 +1002,7 @@ impl FileLaneExecutor {
         let mut embedded = 0u32;
         let mut cursor = 0_usize;
         let activity = self.control.activity_guard(Lane::Semantic);
+        drop(preparing);
         while cursor < misses.len() {
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
@@ -1216,6 +1221,7 @@ impl FileLaneExecutor {
         combined_texts: &mut Vec<String>,
         skip_ids: &std::collections::HashSet<seeky_core::JobId>,
     ) -> Vec<CompanionJob> {
+        let _span = tracing::debug_span!("index.semantic.companions").entered();
         let Ok(snapshot) = self.store.read() else {
             return Vec::new();
         };
@@ -1377,6 +1383,7 @@ impl FileLaneExecutor {
         outcome: JobOutcome,
         ocr: Option<seeky_core::OcrJobSummary>,
     ) -> super::BatchExecution {
+        let _span = tracing::debug_span!("index.semantic.commit").entered();
         match self.store.writer().submit(WriteCommand::CommitEmbeddings {
             generation,
             entries,
@@ -1400,6 +1407,7 @@ impl FileLaneExecutor {
         companions: Vec<(IndexJob, JobOutcome)>,
         ocr: Option<seeky_core::OcrJobSummary>,
     ) -> super::BatchExecution {
+        let _span = tracing::debug_span!("index.semantic.commit").entered();
         let mut jobs_done = Vec::with_capacity(1 + companions.len());
         jobs_done.push(job.id);
         for (comp, _) in &companions {
@@ -1432,16 +1440,16 @@ impl FileLaneExecutor {
         abort_partial: bool,
     ) -> JobExecution {
         let jobs_done = outcome.as_ref().map(|_| vec![job.id]).unwrap_or_default();
-        match self
-            .store
-            .writer()
-            .submit(WriteCommand::CommitEmbeddings {
+        let submitted = tracing::debug_span!("index.semantic.commit").in_scope(|| {
+            self.store.writer().submit(WriteCommand::CommitEmbeddings {
                 generation,
                 entries,
                 jobs_done,
             })
-            .and_then(seeky_store::Pending::wait)
-        {
+        });
+        match submitted.and_then(|pending| {
+            tracing::debug_span!("index.commit.wait").in_scope(|| pending.wait())
+        }) {
             Ok(_) => match outcome {
                 Some(outcome) => JobExecution::committed(outcome),
                 None => {
@@ -2937,10 +2945,13 @@ mod tests {
         executor.sync_embedder_hint(embedder.as_ref(), default_hint);
         assert_eq!(embedder.hints.lock().unwrap().as_slice(), &[default_hint]);
 
-        // Switching to FullSpeed pushes the enlarged batch/thread hint.
+        // Switching to FullSpeed pushes its hint: more threads, the same batch.
         governor.set_mode(GovernorMode::FullSpeed).unwrap();
         let full_hint = governor.hint();
-        assert!(full_hint.indexing_max_batch_size > default_hint.indexing_max_batch_size);
+        assert_eq!(
+            full_hint.indexing_max_batch_size,
+            default_hint.indexing_max_batch_size
+        );
         executor.sync_embedder_hint(embedder.as_ref(), full_hint);
         assert_eq!(
             embedder.hints.lock().unwrap().as_slice(),

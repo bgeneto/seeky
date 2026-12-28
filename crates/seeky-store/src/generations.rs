@@ -1436,6 +1436,24 @@ pub(crate) fn refresh_generation_file(
 /// Entries that one call of the applier gets.
 const OUTBOX_CHUNK: usize = 8_192;
 
+/// The external instances that [`apply_outbox`] has rows for.
+pub(crate) fn queued_instances(conn: &Connection) -> Result<Vec<i64>> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT id FROM index_instances i
+             WHERE location != 'sqlite' AND state != 'invalid'
+               AND EXISTS (
+                 SELECT 1 FROM index_outbox o
+                 WHERE o.instance_id = i.id AND o.seq > i.applied_through)",
+        )
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map([], |row| row.get(0))
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
 /// Replay outbox rows above every external instance's `applied_through` and
 /// prune what every live external instance has applied (SPEC-0006-R17). Once
 /// `stop` holds, the rows that are left stay for the next call.

@@ -458,6 +458,7 @@ pub struct RasterPages {
 
 impl OcrPageSource for RasterPages {
     fn page(&self, page: u32) -> Result<PageImage, RasterError> {
+        let _span = tracing::debug_span!("index.ocr.draw").entered();
         let mut request = self.config.request();
         request.time = (self.page_time)();
         self.rasterizer.render(page, &request)

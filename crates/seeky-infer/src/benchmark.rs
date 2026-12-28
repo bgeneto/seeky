@@ -12,11 +12,12 @@ use crate::Result;
 use crate::manifest::{SelectionComponent, selection_key};
 use crate::runtime::ModelRegistry;
 use seeky_core::{
-    ActiveModelDescriptor, BenchmarkComponentKind, CancelToken, EmbedderWorkloadWinners,
-    EnergySample, ImageInput, InferError, MEASUREMENT_SCHEMA_VERSION, MetricSpread, OcrPageText,
-    ProbeTiming, ProviderBenchmarkReport, ProviderId, ProviderKind, ProviderPolicy, RerankOptions,
-    SessionConfig, Workload, WorkloadMeasurement, WorkloadMetric, judge_provider_speed,
-    summarize_provider_benchmark,
+    ActiveModelDescriptor, BenchmarkComponentKind, CancelToken, CpuTopology,
+    EmbedderWorkloadWinners, EnergySample, GovernorMode, ImageInput, InferError,
+    MEASUREMENT_SCHEMA_VERSION, MetricSpread, OcrPageText, ProbeTiming, Processor,
+    ProviderBenchmarkReport, ProviderId, ProviderKind, ProviderPolicy, RerankOptions,
+    SessionConfig, ThreadPlacement, ThreadPlacer, ThreadPlan, Workload, WorkloadMeasurement,
+    WorkloadMetric, judge_provider_speed, summarize_provider_benchmark, thread_plan,
 };
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -498,13 +499,41 @@ fn measure_ocr_probe(
     .map(|measured| (measured, lines))
 }
 
-/// A measurement-purpose load: it reports no `ProviderSelected` (R50).
-fn explicit_session(kind: ProviderKind) -> SessionConfig {
+/// A measurement-purpose load: it reports no `ProviderSelected` (R50). `Auto`
+/// asks whether an accelerator is faster than the CPU can be, so indexing gets
+/// the threads of full speed; a search keeps its own (SPEC-0012-R71).
+fn explicit_session(kind: ProviderKind, full_speed: &ThreadPlan) -> SessionConfig {
     SessionConfig {
         provider_policy: ProviderPolicy::Explicit(kind),
+        indexing_intra_op_threads: full_speed.threads,
+        indexing_placement: full_speed.placement,
         measurement: true,
         ..SessionConfig::default()
     }
+}
+
+/// Measures indexing where full speed runs it. The calling thread computes
+/// with the threads of the session, so it needs the place too; a thread of its
+/// own takes that place away when it ends.
+fn on_indexing_thread<T: Send>(
+    placer: &dyn ThreadPlacer,
+    placement: ThreadPlacement,
+    work: impl FnOnce() -> T + Send,
+) -> Result<T> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .name("seeky-speed-test".to_string())
+            .spawn_scoped(scope, || {
+                // A refused wish is no error: the work runs on any core.
+                placer.place(placement);
+                work()
+            })
+            .map_err(|error| InferError::Io(error.kind()))?;
+        match thread.join() {
+            Ok(value) => Ok(value),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
 }
 
 /// Whether an accelerator measurement may be recorded under the selection
@@ -530,8 +559,13 @@ pub(crate) fn run_provider_benchmark(
     reranker_dir: Option<&Path>,
     ocr_dir: Option<&Path>,
     min_improvement: f64,
+    topology: &CpuTopology,
+    placer: &dyn ThreadPlacer,
 ) -> Result<ProviderBenchmarkReport> {
     let overall_start = Instant::now();
+    let full_speed = thread_plan(topology, GovernorMode::FullSpeed, Processor::Cpu);
+    let session = |kind| explicit_session(kind, &full_speed);
+    let place = full_speed.placement;
     let cancel = CancelToken::new();
     let mut samples: Vec<(BenchmarkComponentKind, ProbeTiming, Option<ProbeTiming>)> =
         Vec::with_capacity(3);
@@ -549,13 +583,14 @@ pub(crate) fn run_provider_benchmark(
     let indexing_passages = indexing_probe_passages();
     let indexing_texts: Vec<&str> = indexing_passages.iter().map(String::as_str).collect();
     let indexing_items = indexing_texts.len() as f64;
-    let cpu_embedder =
-        registry.load_text_embedder(&embed_manifest, &explicit_session(ProviderKind::Cpu))?;
-    let cpu_idx_ms = measure(&PROBE_SPEC, || {
-        cpu_embedder
-            .embed_passages(&indexing_texts, &cancel)
-            .map(|_| ())
-    })
+    let cpu_embedder = registry.load_text_embedder(&embed_manifest, &session(ProviderKind::Cpu))?;
+    let cpu_idx_ms = on_indexing_thread(placer, place, || {
+        measure(&PROBE_SPEC, || {
+            cpu_embedder
+                .embed_passages(&indexing_texts, &cancel)
+                .map(|_| ())
+        })
+    })?
     .ok_or(InferError::Runtime {
         provider: ProviderKind::Cpu,
         code: -3,
@@ -593,58 +628,59 @@ pub(crate) fn run_provider_benchmark(
     );
     drop(cpu_embedder);
 
-    let (gpu_q_ms, gpu_idx_ms) = match registry
-        .load_text_embedder(&embed_manifest, &explicit_session(ProviderKind::WebGpu))
-    {
-        Ok(gpu_embedder)
-            if accelerator_record_allowed(
-                Some(gpu_embedder.descriptor()),
-                ProviderKind::WebGpu,
-                &embed_var,
-            ) =>
-        {
-            let idx_ms = measure(&PROBE_SPEC, || {
-                gpu_embedder
-                    .embed_passages(&indexing_texts, &cancel)
-                    .map(|_| ())
-            })
-            .filter(|_| gpu_embedder.indexing_provider() == ProviderKind::WebGpu);
-            let q_ms = measure(&PROBE_SPEC, || {
-                gpu_embedder.embed_query(PROBE_QUERY).map(|_| ())
-            })
-            .filter(|_| gpu_embedder.query_provider() == ProviderKind::WebGpu);
-            if let Some(ms) = idx_ms {
-                record_metric(
-                    registry,
+    let (gpu_q_ms, gpu_idx_ms) =
+        match registry.load_text_embedder(&embed_manifest, &session(ProviderKind::WebGpu)) {
+            Ok(gpu_embedder)
+                if accelerator_record_allowed(
+                    Some(gpu_embedder.descriptor()),
                     ProviderKind::WebGpu,
-                    &embed_rev,
                     &embed_var,
-                    Workload::Indexing,
-                    WorkloadMetric::IndexingThroughput {
-                        items_per_second: indexing_items * 1000.0 / ms.median_ms().max(0.001),
-                    },
-                    &ms,
-                );
+                ) =>
+            {
+                let idx_ms = on_indexing_thread(placer, place, || {
+                    measure(&PROBE_SPEC, || {
+                        gpu_embedder
+                            .embed_passages(&indexing_texts, &cancel)
+                            .map(|_| ())
+                    })
+                })?
+                .filter(|_| gpu_embedder.indexing_provider() == ProviderKind::WebGpu);
+                let q_ms = measure(&PROBE_SPEC, || {
+                    gpu_embedder.embed_query(PROBE_QUERY).map(|_| ())
+                })
+                .filter(|_| gpu_embedder.query_provider() == ProviderKind::WebGpu);
+                if let Some(ms) = idx_ms {
+                    record_metric(
+                        registry,
+                        ProviderKind::WebGpu,
+                        &embed_rev,
+                        &embed_var,
+                        Workload::Indexing,
+                        WorkloadMetric::IndexingThroughput {
+                            items_per_second: indexing_items * 1000.0 / ms.median_ms().max(0.001),
+                        },
+                        &ms,
+                    );
+                }
+                if let Some(ms) = q_ms {
+                    let us = ms_to_us(ms.median_ms());
+                    record_metric(
+                        registry,
+                        ProviderKind::WebGpu,
+                        &embed_rev,
+                        &embed_var,
+                        Workload::Query,
+                        WorkloadMetric::QueryLatency {
+                            p50_us: us,
+                            p95_us: us,
+                        },
+                        &ms,
+                    );
+                }
+                (q_ms, idx_ms)
             }
-            if let Some(ms) = q_ms {
-                let us = ms_to_us(ms.median_ms());
-                record_metric(
-                    registry,
-                    ProviderKind::WebGpu,
-                    &embed_rev,
-                    &embed_var,
-                    Workload::Query,
-                    WorkloadMetric::QueryLatency {
-                        p50_us: us,
-                        p95_us: us,
-                    },
-                    &ms,
-                );
-            }
-            (q_ms, idx_ms)
-        }
-        _ => (None, None),
-    };
+            _ => (None, None),
+        };
     samples.push((
         BenchmarkComponentKind::Embedder,
         probe_timing(&cpu_idx_ms),
@@ -665,7 +701,7 @@ pub(crate) fn run_provider_benchmark(
         let pairs: Vec<&str> = pair_passages.iter().map(String::as_str).collect();
         let cpu_opts = reranker_probe_options(ProviderKind::Cpu);
         let gpu_opts = reranker_probe_options(ProviderKind::WebGpu);
-        if let Ok(cpu_rr) = registry.load_reranker(&manifest, &explicit_session(ProviderKind::Cpu))
+        if let Ok(cpu_rr) = registry.load_reranker(&manifest, &session(ProviderKind::Cpu))
             && let Some(cpu_ms) = measure(&PROBE_SPEC, || {
                 cpu_rr
                     .score_pairs(PROBE_QUERY, &pairs, cpu_opts, &cancel)
@@ -686,39 +722,38 @@ pub(crate) fn run_provider_benchmark(
                 &cpu_ms,
             );
             drop(cpu_rr);
-            let gpu_ms =
-                match registry.load_reranker(&manifest, &explicit_session(ProviderKind::WebGpu)) {
-                    Ok(gpu_rr)
-                        if accelerator_record_allowed(
-                            Some(gpu_rr.descriptor()),
+            let gpu_ms = match registry.load_reranker(&manifest, &session(ProviderKind::WebGpu)) {
+                Ok(gpu_rr)
+                    if accelerator_record_allowed(
+                        Some(gpu_rr.descriptor()),
+                        ProviderKind::WebGpu,
+                        &var,
+                    ) =>
+                {
+                    let ms = measure(&PROBE_SPEC, || {
+                        gpu_rr
+                            .score_pairs(PROBE_QUERY, &pairs, gpu_opts, &cancel)
+                            .map(|_| ())
+                    });
+                    if let Some(val) = ms {
+                        let us = ms_to_us(val.median_ms());
+                        record_metric(
+                            registry,
                             ProviderKind::WebGpu,
+                            &rev,
                             &var,
-                        ) =>
-                    {
-                        let ms = measure(&PROBE_SPEC, || {
-                            gpu_rr
-                                .score_pairs(PROBE_QUERY, &pairs, gpu_opts, &cancel)
-                                .map(|_| ())
-                        });
-                        if let Some(val) = ms {
-                            let us = ms_to_us(val.median_ms());
-                            record_metric(
-                                registry,
-                                ProviderKind::WebGpu,
-                                &rev,
-                                &var,
-                                Workload::Query,
-                                WorkloadMetric::QueryLatency {
-                                    p50_us: us,
-                                    p95_us: us,
-                                },
-                                &val,
-                            );
-                        }
-                        ms
+                            Workload::Query,
+                            WorkloadMetric::QueryLatency {
+                                p50_us: us,
+                                p95_us: us,
+                            },
+                            &val,
+                        );
                     }
-                    _ => None,
-                };
+                    ms
+                }
+                _ => None,
+            };
             samples.push((
                 BenchmarkComponentKind::Reranker,
                 probe_timing(&cpu_ms),
@@ -745,11 +780,12 @@ pub(crate) fn run_provider_benchmark(
             height: crate::probe_page::PAGE_HEIGHT,
             bytes: &bytes,
         };
-        if let Ok(cpu_ocr) =
-            registry.load_ocr_engine(&manifest, &explicit_session(ProviderKind::Cpu))
-            && let Some((cpu_ms, lines)) = measure_ocr_probe(&PROBE_SPEC, || {
-                cpu_ocr.recognize_page_detailed(page, &cancel)
-            })
+        if let Ok(cpu_ocr) = registry.load_ocr_engine(&manifest, &session(ProviderKind::Cpu))
+            && let Some((cpu_ms, lines)) = on_indexing_thread(placer, place, || {
+                measure_ocr_probe(&PROBE_SPEC, || {
+                    cpu_ocr.recognize_page_detailed(page, &cancel)
+                })
+            })?
         {
             ocr_lines = Some(lines);
             record_metric(
@@ -764,9 +800,7 @@ pub(crate) fn run_provider_benchmark(
                 &cpu_ms,
             );
             drop(cpu_ocr);
-            let gpu_ms = match registry
-                .load_ocr_engine(&manifest, &explicit_session(ProviderKind::WebGpu))
-            {
+            let gpu_ms = match registry.load_ocr_engine(&manifest, &session(ProviderKind::WebGpu)) {
                 Ok(gpu_ocr)
                     if accelerator_record_allowed(
                         gpu_ocr.descriptor(),
@@ -774,9 +808,11 @@ pub(crate) fn run_provider_benchmark(
                         &var,
                     ) =>
                 {
-                    let ms = measure_ocr_probe(&PROBE_SPEC, || {
-                        gpu_ocr.recognize_page_detailed(page, &cancel)
-                    })
+                    let ms = on_indexing_thread(placer, place, || {
+                        measure_ocr_probe(&PROBE_SPEC, || {
+                            gpu_ocr.recognize_page_detailed(page, &cancel)
+                        })
+                    })?
                     .map(|(measured, _)| measured);
                     if let Some(val) = ms {
                         record_metric(

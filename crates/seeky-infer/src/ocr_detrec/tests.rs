@@ -36,7 +36,7 @@ fn classes() -> usize {
     DICTIONARY.lines().count() + 2
 }
 
-fn ocr_manifest_value() -> serde_json::Value {
+pub(crate) fn ocr_manifest_value() -> serde_json::Value {
     let preprocessing =
         |recipe: &str, policy: &str, width: u32, height: u32, mean: f32, std: f32| {
             serde_json::json!({
@@ -157,7 +157,7 @@ fn ocr_manifest_value() -> serde_json::Value {
 
 const PARITY: &[u8] = br#"{"id":"page-0","kind":"ocr_image","expected_text":"ABC"}"#;
 
-fn write_ocr_dir(root: &TestDir, manifest: &serde_json::Value) -> PathBuf {
+pub(crate) fn write_ocr_dir(root: &TestDir, manifest: &serde_json::Value) -> PathBuf {
     let dir = root.path().join("ocr");
     std::fs::create_dir_all(&dir).expect("ocr dir");
     write_artifact(&dir, "det.onnx", DET_WEIGHTS);

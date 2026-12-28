@@ -34,11 +34,14 @@ lines, the oldest released versions move to
 - The default speed of indexing needs about half the power: a few threads, on the efficient cores where the processor has them, and no dedicated graphics card. On the measured computer a file costs a fifth less energy on top of what the idle computer needs, and a first index takes 1.4 times as long ([report](docs/benchmarks/results/2026-12-27-economical-default/report.md)); **Full speed** uses the whole computer ([ADR-0125](docs/adr/0125-the-default-is-economical-and-full-speed-is-fast.md)).
 - The switch **Use the GPU for background indexing** is now off unless you turned it on, and it also counts when WebGPU is chosen in Settings.
 - On a processor with two kinds of cores, Seeky checks that indexing really runs on the efficient ones, and names them to Windows when it does not. Diagnostics show the share.
+- The speed test measures the processor with the threads of full speed when it asks what is faster for indexing. Earlier measurements stay valid.
 - Diagnostics show the real number of physical processor cores on Windows. Until now they repeated the number of logical ones.
 
 ### Fixed
 
 - The text that OCR reads from a line no longer depends on the other lines of the page or on the use of the graphics card: on 420 test pages the processor and the card differ on 9 instead of 278 pages.
+- A search during indexing no longer waits until the vectors of the last files are on the disk, and indexing no longer waits for it either.
+- Indexing no longer waits some milliseconds after each file for a check that nobody had cancelled it. A cancelled file now stops at once.
 - A PDF page that takes very long to draw for text recognition (a large map or plan) no longer blocks the indexing: Seeky gives it up after 20 seconds (40 in the default speed), reads the other pages, and goes on with other PDF files meanwhile. One huge drawing object is still finished first.
 - A search no longer waits about a second after you turn full speed on or off, and indexing leaves full speed completely when it ends by itself.
 - Turning **Use the GPU for background indexing** off, or another choice of the processor, now counts for the file that is being read, and OCR leaves the dedicated graphics card when the computer is unplugged.

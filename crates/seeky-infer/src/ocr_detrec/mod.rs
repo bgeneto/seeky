@@ -558,4 +558,4 @@ fn ocr_dir_override(value: Option<std::ffi::OsString>, allow: bool) -> Option<st
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
