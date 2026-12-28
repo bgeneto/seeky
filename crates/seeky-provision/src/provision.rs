@@ -569,17 +569,17 @@ impl Provisioner {
     ///
     /// Covers every asset the installed set names (looked up in the verified
     /// manifest, then in the list of replaced packs) and every dependency in
-    /// `dependencies`. The shell renders it;
-    /// the notices *view* is SPEC-0014 / WP-7.6's screen.
+    /// `dependencies`. The shell renders it; the notices *view* is SPEC-0014 /
+    /// WP-7.6's screen.
     ///
     /// # Errors
     ///
     /// [`NoticesError::NoVerifiedManifest`] when no manifest was loaded yet,
     /// [`NoticesError::UncataloguedAsset`] when the cache holds an asset
-    /// neither the manifest nor the list describes, and [`NoticesError::Violation`] when an
-    /// entry fails the ADR-0022 gate (a forbidden licence, a missing licence,
-    /// or a `review_required` entry without
-    /// [`LicenseGate::allow_review_required`]).
+    /// neither the manifest nor the list describes, and
+    /// [`NoticesError::Violation`] when an entry fails the ADR-0022 gate (a
+    /// forbidden licence, a missing licence, or a `review_required` entry
+    /// without [`LicenseGate::allow_review_required`]).
     pub fn notices(
         &self,
         dependencies: &[DependencyLicense],
@@ -1205,16 +1205,26 @@ impl Provisioner {
 
         for (installed, pending) in repairs {
             let Some((entry, files, valid)) = pending else {
-                let reason = CapabilityFailure::RepairRequired(installed.id.clone());
+                // SPEC-0013-R48: a replaced pack is checked against its record
+                // and never fetched; a damaged one has its successor offered.
+                let replaced = self.replaced.iter().find(|old| old.id == installed.id);
+                if replaced.is_some() && self.corrupt_files(installed)?.is_empty() {
+                    outcomes.push((installed.id.clone(), AssetRepair::Valid));
+                    continue;
+                }
+                let offered = replaced
+                    .and_then(|old| successor_of(manifest.manifest(), old))
+                    .map_or(&installed.id, |new| &new.id)
+                    .clone();
                 outcomes.push((
                     installed.id.clone(),
                     AssetRepair::Failed {
-                        reason: reason.clone(),
+                        reason: CapabilityFailure::RepairRequired(installed.id.clone()),
                     },
                 ));
                 offer = Some(RepairOffer {
-                    asset: installed.id.clone(),
-                    failure: reason,
+                    failure: CapabilityFailure::RepairRequired(offered.clone()),
+                    asset: offered,
                 });
                 continue;
             };
@@ -1646,9 +1656,9 @@ impl Provisioner {
     /// Rebuild the active set from the cache after a torn metadata file
     /// (SPEC-0013-R10, §5.3).
     ///
-    /// Every asset the cached manifest names is hashed; only files that verify
-    /// are recorded, and the affected capabilities stay `Provisioning` until a
-    /// later verification succeeds.
+    /// Every asset the cached manifest and the list of replaced packs name is
+    /// hashed; only files that verify are recorded, and the affected
+    /// capabilities stay `Provisioning` until a later verification succeeds.
     ///
     /// # Errors
     ///
@@ -1657,38 +1667,22 @@ impl Provisioner {
     pub fn rebuild_from_cache(&self) -> Result<InstalledSet, ProvisionError> {
         let manifest = self.trusted_manifest()?;
         let now = self.clock.now_unix_s();
-        let mut assets = Vec::new();
-        for asset in &manifest.manifest().assets {
-            let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
-            if !directory.is_dir() {
-                continue;
-            }
-            let mut files = Vec::new();
-            for file in &asset.files {
-                let relative = relative_file_path(asset, file);
-                let path = directory.join(&relative);
-                if !file_matches(&path, file.bytes, &file.sha256) {
-                    continue;
-                }
-                files.push(InstalledFile {
-                    role: file.role,
-                    rel_path: relative,
-                    bytes: file.bytes,
-                    sha256: file.sha256,
-                });
-            }
-            if files.len() != asset.files.len() {
-                continue;
-            }
-            files.sort_by_key(|file| file.role);
-            assets.push(InstalledAsset {
-                id: asset.id.clone(),
-                class: asset.class,
-                version: asset.version.clone(),
-                files,
-                installed_at_unix_s: now,
-            });
-        }
+        let named = &manifest.manifest().assets;
+        // SPEC-0013-R48: a replaced pack that is complete goes first. With the
+        // pack that replaces it also complete, a change was not proved, because
+        // a proved one deletes the old files (R49).
+        let replaced: Vec<(&AssetEntry, InstalledAsset)> = self
+            .replaced
+            .iter()
+            .filter(|old| named.iter().all(|new| new.id != old.id))
+            .filter_map(|old| Some((old, self.complete_record(old, now)?)))
+            .collect();
+        let mut assets: Vec<InstalledAsset> = named
+            .iter()
+            .filter(|new| !replaced.iter().any(|(old, _)| takes_the_place_of(new, old)))
+            .filter_map(|new| self.complete_record(new, now))
+            .collect();
+        assets.extend(replaced.into_iter().map(|(_, record)| record));
         assets.sort_by(|left, right| left.id.cmp(&right.id));
         let metadata = ProvisionedMetadata {
             format: ASSET_CACHE_FORMAT,
@@ -1735,7 +1729,22 @@ impl Provisioner {
             sources: &self.config.sources,
             paths: &self.paths,
             after_body,
+            replaced: &self.replaced,
         }
+    }
+
+    /// The record of an asset whose every file is in the cache and hashes
+    /// correctly.
+    fn complete_record(&self, asset: &AssetEntry, now: u64) -> Option<InstalledAsset> {
+        let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
+        asset
+            .files
+            .iter()
+            .all(|file| {
+                let path = directory.join(relative_file_path(asset, file));
+                file_matches(&path, file.bytes, &file.sha256)
+            })
+            .then(|| installed_record(asset, now))
     }
 
     /// The files of `asset` that are absent or do not hash correctly.

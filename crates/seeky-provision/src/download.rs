@@ -141,6 +141,8 @@ pub(crate) struct DownloadContext<'a> {
     /// fault-injection tests use it to simulate a crash between download and
     /// verification (SPEC-0013 §6.1).
     pub after_body: Option<&'a dyn Fn()>,
+    /// The list of replaced packs, which is no source of a download.
+    pub replaced: &'a [AssetEntry],
 }
 
 impl DownloadContext<'_> {
@@ -157,6 +159,14 @@ impl DownloadContext<'_> {
         file: &AssetFile,
         sink: &dyn ProvisionEventSink,
     ) -> Result<FetchReport, ProvisionError> {
+        // SPEC-0013-R48: nothing is ever downloaded from the list of replaced
+        // packs. Every request passes here, so no caller has to take care.
+        if self.replaced.iter().any(|old| old.id == asset.id) {
+            return Err(ProvisionError::ManifestUnavailable {
+                asset: Some(asset.id.clone()),
+                status: None,
+            });
+        }
         let temporary = self.paths.tmp_file(asset, file.role);
         if let Some(parent) = temporary.parent() {
             fs::create_dir_all(parent)
@@ -473,6 +483,7 @@ mod tests {
             sources: SOURCES.as_slice(),
             paths,
             after_body: None,
+            replaced: &[],
         }
     }
 

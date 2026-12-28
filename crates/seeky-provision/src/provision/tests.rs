@@ -336,6 +336,15 @@ impl Harness {
         provisioner
     }
 
+    /// Leave `provisioned.json` half written, as a crash does.
+    fn tear_metadata(&self) {
+        fs::write(
+            self.directory.path().join("assets/provisioned.json"),
+            b"{\"format\": 1, \"assets\": [",
+        )
+        .expect("tear the metadata");
+    }
+
     fn requests(&self) -> Vec<crate::fake::RecordedRequest> {
         self.transport.requests()
     }
@@ -2652,6 +2661,168 @@ fn no_pack_is_in_both_lists() {
             old.id
         );
     }
+}
+
+// SPEC-0013-R48, R12: a replaced pack is checked against the installed record.
+#[test]
+fn repair_checks_a_replaced_pack_by_its_recorded_hashes() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let mut old = harness.replace_ocr_pack();
+    // The list has nothing to say about the bytes on disk.
+    for file in &mut old.files {
+        file.sha256 = [0xee; 32];
+    }
+    let provisioner = harness.provisioner_replacing(&old);
+    harness.transport.reset_requests();
+
+    let outcome = provisioner.repair(harness.sink.as_ref()).expect("repair");
+    assert_eq!(outcome.assets.len(), 3);
+    assert!(
+        outcome
+            .assets
+            .iter()
+            .all(|(_, repair)| matches!(repair, AssetRepair::Valid))
+    );
+    assert!(outcome.offer.is_none());
+    assert!(harness.requests().is_empty());
+}
+
+// SPEC-0013-R48: a damaged replaced pack is not fetched; the pack that replaces
+// it is offered, and installing that one removes the damaged one.
+#[test]
+fn a_damaged_replaced_pack_offers_the_new_one() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    corrupt(&harness.destination(&old, FileRole::Onnx));
+    let provisioner = harness.provisioner_replacing(&old);
+    harness.transport.reset_requests();
+
+    let outcome = provisioner.repair(harness.sink.as_ref()).expect("repair");
+    assert!(harness.requests().is_empty());
+    assert!(outcome.assets.contains(&(
+        old.id.clone(),
+        AssetRepair::Failed {
+            reason: CapabilityFailure::RepairRequired(old.id.clone()),
+        }
+    )));
+    assert_eq!(
+        outcome.offer,
+        Some(RepairOffer {
+            asset: new.id.clone(),
+            failure: CapabilityFailure::RepairRequired(new.id.clone()),
+        })
+    );
+
+    let manifest = provisioner.manifest().expect("loaded");
+    let plan = provisioner
+        .plan_optional_pack(&manifest, &harness.profile(), AssetClass::OcrPack, "cpu")
+        .expect("plan the offered pack");
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply");
+    let installed = provisioner.installed_set();
+    assert!(installed.asset(&new.id).is_some());
+    assert!(installed.asset(&old.id).is_none());
+    assert!(!harness.version_dir(&old).exists());
+}
+
+// SPEC-0013-R48: an installed replaced pack stays when something else is
+// installed.
+#[test]
+fn another_install_keeps_an_installed_replaced_pack() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let provisioner = harness.provisioner_replacing(&old);
+
+    let manifest = provisioner.manifest().expect("loaded");
+    let plan = provisioner
+        .plan_reranker_pack(&manifest, &harness.profile())
+        .expect("plan");
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("apply");
+    assert!(provisioner.installed_set().asset(&old.id).is_some());
+    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+}
+
+// SPEC-0013-R48, §5.3: a torn record is rebuilt with the replaced pack.
+#[test]
+fn a_rebuild_finds_a_replaced_pack() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    harness.tear_metadata();
+
+    let rebuilt = harness
+        .provisioner_replacing(&old)
+        .rebuild_from_cache()
+        .expect("rebuild");
+    assert_eq!(rebuilt.assets.len(), 3);
+    assert!(rebuilt.asset(&old.id).is_some());
+}
+
+// SPEC-0013-R48, R49: with both packs complete, the old one is taken, because a
+// proved change would have deleted it.
+#[test]
+fn a_rebuild_takes_the_old_pack_while_the_new_one_is_not_proved() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let new = harness.asset("ocr/example-ocr-2/2027.01");
+    for file in &new.files {
+        let path = harness.destination(&new, file.role);
+        fs::create_dir_all(path.parent().expect("parent")).expect("create");
+        fs::write(path, harness.body(&file.path).expect("served")).expect("write");
+    }
+    harness.tear_metadata();
+
+    let rebuilt = harness
+        .provisioner_replacing(&old)
+        .rebuild_from_cache()
+        .expect("rebuild");
+    assert!(rebuilt.asset(&old.id).is_some());
+    assert!(rebuilt.asset(&new.id).is_none());
+    assert!(harness.destination(&new, FileRole::Onnx).is_file());
+
+    // An old pack that is not complete gives way.
+    corrupt(&harness.destination(&old, FileRole::Onnx));
+    harness.tear_metadata();
+    let rebuilt = harness
+        .provisioner_replacing(&old)
+        .rebuild_from_cache()
+        .expect("rebuild");
+    assert!(rebuilt.asset(&new.id).is_some());
+    assert!(rebuilt.asset(&old.id).is_none());
+}
+
+// SPEC-0013-R48: no request is ever made for a pack of the list.
+#[test]
+fn a_replaced_pack_is_never_downloaded() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    fs::remove_file(harness.destination(&old, FileRole::Onnx)).expect("lose a file");
+    let provisioner = harness.provisioner_replacing(&old);
+    // The source still serves the old file, so only the refusal stops a fetch.
+    harness.transport.reset_requests();
+
+    provisioner.repair(harness.sink.as_ref()).expect("repair");
+    // Not even a plan that a caller put together by hand.
+    let manifest = provisioner.manifest().expect("loaded");
+    let mut plan = provisioner
+        .plan(&manifest, &harness.profile())
+        .expect("plan");
+    plan.to_download = vec![old.clone()];
+    plan.already_valid.clear();
+    let error = provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect_err("a replaced pack has no source");
+    assert_eq!(error.kind(), ProvisionErrorKind::ManifestUnavailable);
+    assert!(harness.requests().is_empty());
 }
 
 #[test]

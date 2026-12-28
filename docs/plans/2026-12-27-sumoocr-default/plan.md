@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.4, S2.7, and S3.2, which are being worked on in parallel (they touch other files). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S1.4, S3.2, and S2.2, which are being worked on in parallel (they touch other files). S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -151,7 +151,7 @@ compares all rows). The two replaced tests state the rule that ADR-0129 ends; th
 - [x] S2.1 The requirements (delegated review), `Open` until the step that brings their tests: SPEC-0013-R48 (the list), R49 (the proof),
   and R50 (the update by itself), SPEC-0012-R72 (the measurement), SPEC-0014-R157 (the interface; R46 gets the exception)
 - [x] S2.6 The list of replaced packs; the notices and the list of packs in Settings use it
-- [ ] S2.7 Repair and the rebuild of the record use it; a damaged replaced pack offers the new one
+- [x] S2.7 Repair and the rebuild of the record use it; a damaged replaced pack offers the new one
 - [ ] S2.2 The change of the pack without a restart and without a gap: the proof before the activation, then the loaded model is
   released and the next pass loads the new one. A pass that runs ends with the old one. The proof has its place in `apply` between
   `install_all` and `write_metadata`, through a hook of the engine. It guards each change of the OCR pack, also in
@@ -335,6 +335,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S2.7 done; R48 is Implemented. Repair checks a replaced pack by its record, the rebuild takes a complete
+  one before the pack that replaces it, and a request for a pack of the list is refused in the one place that all downloads pass.
+  Seen and left alone, older than this plan: no code of the application calls `rebuild_from_cache`, so a torn record is not rebuilt.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.6 done: `manifests/replaced.json` is compiled into the application and empty until S4.1. An installed
   pack of the list is in the notices, and in the list of packs it stands where the pack that replaces it would say "not installed".
 - 2026-12-27 — llm:claude-opus-5-6 — S3.3, the tool, before the first run: `tools/seeky-bench/scripts/ocr_search.py` has the rule of the questions
