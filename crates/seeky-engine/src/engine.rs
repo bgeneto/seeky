@@ -5946,7 +5946,8 @@ impl Engine {
     /// The plan says what is missing, its size, and its licence, and it gates
     /// nothing: filename and lexical search are already usable (ADR-0018). It
     /// never initializes ONNX Runtime — that is what the plan installs — so it
-    /// works on a machine where nothing has ever been provisioned.
+    /// works on a machine where nothing has ever been provisioned. A replaced
+    /// OCR pack alone is no missing download (SPEC-0014-R157).
     ///
     /// # Errors
     ///
@@ -5959,7 +5960,7 @@ impl Engine {
         })?;
         let profile = self.first_run_profile();
         let plan = link
-            .plan_default_set(&profile)
+            .plan_default_set_to_show(&profile)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
         Ok(crate::capability::default_set_plan_of(&plan))
     }

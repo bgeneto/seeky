@@ -2627,6 +2627,31 @@ fn a_replaced_ocr_pack_stands_in_the_list_for_the_new_one() {
     assert_eq!(listed, vec![old.id.clone()]);
 }
 
+// SPEC-0014-R157: in the plan that is shown, a replaced OCR pack is installed,
+// also where the WebGPU companion is still to fetch.
+#[test]
+fn the_shown_plan_counts_a_replaced_ocr_pack_as_installed() {
+    let mut harness = Harness::new();
+    install_everything(&harness, &harness.provisioner());
+    let old = harness.replace_ocr_pack();
+    let companion = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner_replacing(&old);
+    let manifest = harness.verified();
+    let gpu = TargetProfile {
+        hardware_vendors: vec![WEBGPU_HARDWARE_VENDOR.to_owned()],
+        ..harness.profile()
+    };
+
+    let applied = provisioner.plan(&manifest, &gpu).expect("the plan");
+    let shown = provisioner.plan_to_show(&manifest, &gpu).expect("the view");
+
+    assert_eq!(applied.to_download.len(), 2);
+    let ids: Vec<&AssetId> = shown.to_download.iter().map(|asset| &asset.id).collect();
+    assert_eq!(ids, vec![&companion.id]);
+    assert_eq!(Some(shown.required_bytes), companion.total_bytes());
+    assert_eq!(shown.already_valid.len(), applied.already_valid.len() + 1);
+}
+
 // SPEC-0013-R48, R26: an asset that neither list names stays an error.
 #[test]
 fn an_unknown_asset_without_a_replacement_is_still_refused() {

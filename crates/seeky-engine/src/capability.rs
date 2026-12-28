@@ -355,6 +355,15 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
         })
     }
 
+    /// The default set as the interface shows it (SPEC-0014-R157); never
+    /// applied.
+    fn plan_default_set_to_show(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.plan_default_set(profile)
+    }
+
     /// Attach what proves a new OCR pack (SPEC-0013-R49).
     fn set_ocr_pack_proof(&self, _proof: Arc<dyn OcrPackProof>) {}
 
@@ -455,6 +464,17 @@ impl ProvisionStatusSource for Provisioner {
 
     fn set_semantic_parity(&self, parity: SemanticParity) {
         Provisioner::set_semantic_parity(self, parity);
+    }
+
+    fn plan_default_set_to_show(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        let manifest = self.manifest().ok_or(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })?;
+        Provisioner::plan_to_show(self, &manifest, profile)
     }
 
     fn set_ocr_pack_proof(&self, proof: Arc<dyn OcrPackProof>) {
@@ -812,6 +832,26 @@ impl ProvisioningLink {
                 source
                     .as_ref()
                     .map(|source| source.plan_default_set(profile))
+            })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// The default set as the interface shows it, through the attached
+    /// provisioner (SPEC-0014-R157).
+    pub fn plan_default_set_to_show(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| {
+                source
+                    .as_ref()
+                    .map(|source| source.plan_default_set_to_show(profile))
             })
             .unwrap_or(Err(ProvisionError::ManifestUnavailable {
                 asset: None,

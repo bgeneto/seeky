@@ -23,9 +23,9 @@ use seeky_engine::indexing::{
 };
 use seeky_engine::{Engine, OcrUpdate, OpenOcrPack, ProvisioningLink, StandIns};
 use seeky_provision::{
-    GetRequest, GetResponse, HttpTransport, InstalledAssets, OcrPackProof, Proof, ProvisionConfig,
-    ProvisionEvent, ProvisionEventSink, ProvisionOperation, ProvisionOutcome, Provisioner,
-    RetryPolicy, SystemClock, TargetProfile, TransportError,
+    FreeSpaceProbe, GetRequest, GetResponse, HttpTransport, InstalledAssets, OcrPackProof, Proof,
+    ProvisionConfig, ProvisionError, ProvisionEvent, ProvisionEventSink, ProvisionOperation,
+    ProvisionOutcome, Provisioner, RetryPolicy, SystemClock, TargetProfile, TransportError,
 };
 use seeky_store::every_row;
 use sha2::{Digest, Sha256};
@@ -1081,6 +1081,63 @@ fn the_end_of_the_app_ends_the_download_of_the_ocr_update() {
 
     replaced.updated();
     assert_eq!(replaced.installed(), OLD);
+}
+
+/// A disk with no room for any download.
+struct FullDisk;
+
+impl FreeSpaceProbe for FullDisk {
+    fn available_bytes(&self, _data_dir: &Path) -> Result<u64, ProvisionError> {
+        Ok(0)
+    }
+}
+
+// SPEC-0014-R157
+#[test]
+fn a_replaced_ocr_pack_shows_no_first_installation_card() {
+    // With OCR off the pack stays replaced. The disk is full, as after an update
+    // that failed for this: nothing is missing, so this is no error.
+    let replaced = Replaced::new("ocr-card");
+    let engine = replaced.computer.open();
+    engine.set_ocr_enabled(false).expect("OCR off");
+    let link = Arc::new(ProvisioningLink::new(replaced.computer.events.clone()));
+    link.attach(Arc::new(
+        replaced
+            .computer
+            .provisioner(replaced.manifest(), vec![replaced.old.clone()])
+            .with_free_space_probe(Arc::new(FullDisk)),
+    ));
+    engine.attach_provisioning(link);
+
+    let plan = engine.plan_first_run().expect("the plan");
+
+    assert_eq!((plan.download_count, plan.download_bytes), (0, 0));
+    assert!(plan.rows.iter().all(|row| row.installed), "{:?}", plan.rows);
+    engine.shutdown().expect("shutdown");
+
+    // Something else is missing: the click downloads the new pack too, and the
+    // card counts both.
+    let other = replaced.computer.other_asset();
+    let mut manifest = replaced.manifest();
+    manifest.push(other.clone());
+    let engine = replaced.computer.open();
+    engine.set_ocr_enabled(false).expect("OCR off");
+    replaced.computer.attach(&engine, manifest, &replaced.old);
+
+    let plan = engine.plan_first_run().expect("the plan");
+
+    let missing: u64 = [&replaced.new, &other]
+        .iter()
+        .filter_map(|asset| asset.total_bytes())
+        .sum();
+    assert_eq!((plan.download_count, plan.download_bytes), (2, missing));
+    replaced.computer.source.asked();
+    let outcome = engine.apply_first_run().expect("the download");
+    assert_eq!(outcome.bytes_downloaded, missing);
+    assert_eq!(replaced.installed(), NEW);
+    let complete = engine.plan_first_run().expect("the plan");
+    assert_eq!(complete.download_count, 0);
+    engine.shutdown().expect("shutdown");
 }
 
 /// Wait for idle lanes.

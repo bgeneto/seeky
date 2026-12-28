@@ -25,7 +25,7 @@ use crate::{
 use seeky_engine::{
     ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, ComponentRoutingEntry, CpuStandIn, DependencyLicense,
     Engine, EngineConfigSnapshot, EngineError, ExclusionChange, ExclusionPreview, Exclusions,
-    ExclusionsSaved, GovernorMode, GovernorStatus, GpuInfo, IndexStatus, OptionalPack,
+    ExclusionsSaved, GovernorMode, GovernorStatus, GpuInfo, IndexStatus, OcrUpdate, OptionalPack,
     PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
     ProviderKind, ProviderPolicy, ProvisionCapabilities, ReindexScope, RootCoverage,
     SequencedProviderEventSink, ThirdPartyNotices,
@@ -391,6 +391,10 @@ pub(crate) struct CapabilitiesProjection {
     pub capabilities: ProvisionCapabilities,
     /// Optional packs the installed manifest names. Empty when it names none.
     pub packs: Vec<OptionalPack>,
+    /// The update of a replaced OCR pack (SPEC-0014-R157): `"running"` or
+    /// `"waiting"`. Absent reads as none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocr_update: Option<&'static str>,
 }
 
 /// The capabilities projection. Reads only; it does not download.
@@ -398,7 +402,39 @@ pub(crate) fn capabilities_projection(engine: &Engine) -> CapabilitiesProjection
     CapabilitiesProjection {
         capabilities: engine.capabilities(),
         packs: engine.optional_packs(),
+        ocr_update: ocr_update_token(engine.ocr_update()),
     }
+}
+
+fn ocr_update_token(update: OcrUpdate) -> Option<&'static str> {
+    match update {
+        OcrUpdate::None => None,
+        OcrUpdate::Running => Some("running"),
+        OcrUpdate::Waiting => Some("waiting"),
+    }
+}
+
+/// SPEC-0014-R157: start the update of a replaced OCR pack now. The reply comes
+/// when the update has ended.
+#[tauri::command]
+pub(crate) async fn update_ocr_pack(state: State<'_, Engine>) -> Result<(), String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.update_ocr_pack())
+        .await
+        .map_err(|error| format!("update task failed: {error}"))?
+        .map_err(|error| error.to_string())
+}
+
+/// Whether the webview has to read `get_capabilities` again: a capability
+/// changed, or the update of the OCR pack began or ended (SPEC-0014-R157).
+fn changes_the_projection(event: &seeky_provision::ProvisionEvent) -> bool {
+    use seeky_provision::ProvisionEvent;
+    matches!(
+        event,
+        ProvisionEvent::CapabilityChanged { .. }
+            | ProvisionEvent::OperationStarted
+            | ProvisionEvent::OperationEnded
+    )
 }
 
 /// `get_provider_diagnostics` plus the provider list (SPEC-0014-R43, SPEC-0012 §4.2).
@@ -872,10 +908,7 @@ impl TauriProvisionSink {
             view.operation = operation;
             let _ = self.app.emit(PROVISIONING_PROGRESS_EVENT, view);
         }
-        if matches!(
-            event,
-            seeky_provision::ProvisionEvent::CapabilityChanged { .. }
-        ) {
+        if changes_the_projection(event) {
             let _ = self.app.emit(CAPABILITIES_CHANGED_EVENT, ());
         }
     }
@@ -1668,6 +1701,21 @@ mod tests {
         })
         .expect("installed");
         assert_eq!(installed.stage, "installed");
+    }
+
+    /// SPEC-0014-R157: the webview reads the state of the OCR update again when
+    /// it begins and ends, and the state has three values.
+    #[test]
+    fn the_ocr_update_reloads_the_capabilities_at_both_ends() {
+        use seeky_provision::ProvisionEvent;
+        assert!(changes_the_projection(&ProvisionEvent::OperationStarted));
+        assert!(changes_the_projection(&ProvisionEvent::OperationEnded));
+        assert!(!changes_the_projection(&ProvisionEvent::DownloadPlanned {
+            bytes: 1
+        }));
+        assert_eq!(ocr_update_token(OcrUpdate::None), None);
+        assert_eq!(ocr_update_token(OcrUpdate::Running), Some("running"));
+        assert_eq!(ocr_update_token(OcrUpdate::Waiting), Some("waiting"));
     }
 
     /// SPEC-0014 §4.8.2: `index-event` forwards live `IndexerEvent` payloads

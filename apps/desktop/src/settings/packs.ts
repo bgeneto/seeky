@@ -2,7 +2,7 @@
 // A pack is rendered only when the capabilities projection names it. The
 // desktop never plans or downloads; installation remains R64.
 import type { MessageKey } from "../i18n/messages.ts";
-import type { OptionalPack } from "../api/types.ts";
+import type { OcrUpdate, OptionalPack } from "../api/types.ts";
 
 /** The optional packs: OCR, reranker, visual when it ships, and the WebGPU pack. */
 export const PACK_KINDS = ["ocr", "rerank", "visual", "webgpu"] as const;
@@ -21,7 +21,7 @@ export type PackEntry = {
   installed: boolean;
   state: MessageKey;
   /** The one action the row offers, or `null` (most packs are read-only). */
-  action: "install" | "remove" | null;
+  action: "install" | "remove" | "update" | null;
   /**
    * A plain statement of what installing changes, or `null` when the kind has
    * none. The WebGPU pack states that results do not change (SPEC-0014-R80).
@@ -55,13 +55,15 @@ function labelFor(kind: string): MessageKey | null {
 /**
  * Pack rows from the engine's list. A pack the projection does not name is
  * absent. `installed: false` is the default and is never shown as installed.
- * No entry carries an install or remove action (R64).
+ * No entry carries an install or remove action (R64). The installed OCR pack
+ * says where its update stands (R157).
  */
 export function packEntries(
   packs: readonly OptionalPack[] | null,
+  ocrUpdate: OcrUpdate = "none",
 ): PackEntry[] {
   if (packs === null) return [];
-  return packs.map((pack) => ({
+  const entries: PackEntry[] = packs.map((pack) => ({
     id: pack.id,
     kind: pack.kind,
     label: labelFor(pack.kind),
@@ -80,4 +82,17 @@ export function packEntries(
         : null,
     description: descriptionFor(pack.kind),
   }));
+  if (ocrUpdate === "none") return entries;
+  return entries.map((entry) =>
+    entry.kind === "ocr" && entry.installed
+      ? {
+          ...entry,
+          state:
+            ocrUpdate === "running"
+              ? "settings.packs.state.updating"
+              : "settings.packs.state.updateWaits",
+          action: ocrUpdate === "waiting" ? "update" : null,
+        }
+      : entry,
+  );
 }

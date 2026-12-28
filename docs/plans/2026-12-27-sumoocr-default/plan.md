@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S2.10 and S2.4, S2.5, and beside them S3.5 (D7). The measurement of S3.3 starts again after S3.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
+- **Next:** S2.10 and S2.4, and beside them S3.5 (D7). The measurement of S3.3 starts again after S3.5. S1.1 to S1.4 reach `main` in one pull request, because SPEC-0009 already says what they do
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test ocr_scheduling --test ocr_model_change --test ocr_pack_update`
 - **Notes for the next agent:** ADR-0130 stays `Proposed` until S3.3 has its result. S4.1 is not merged before the maintainer
@@ -164,7 +164,7 @@ compares all rows). The two replaced tests state the rule that ADR-0129 ends; th
 - [x] S2.3 The update by itself: after the start and when OCR is turned on, under the conditions of ADR-0131, once for each start
 - [ ] S2.10 The OCR part of the speed test can run alone, with the same guard, lock, and limits; no change for the whole test
 - [ ] S2.4 It runs once after a replacement, when the old model had a measurement
-- [ ] S2.5 The interface: the card for the first installation does not appear for a replaced pack; Settings shows the OCR pack as
+- [x] S2.5 The interface: the card for the first installation does not appear for a replaced pack; Settings shows the OCR pack as
   installed, being updated, or with an update that waits, with a button that also tries a refused pack again. en and pt. The user guide says what is downloaded and when,
   and the sentence "Optional components download only when you choose to install them" (`settings.packs.note`) gets the exception
 
@@ -376,6 +376,9 @@ Q1 is in [`maintainer-queue.md`](../maintainer-queue.md).
 
 ## Log
 
+- 2026-12-27 — llm:claude-opus-5-6 — S2.5 done; SPEC-0014-R157 is Implemented. The card for the first installation leaves a replaced pack out, unless
+  something else is missing too: then the click downloads both, and the card counts both. **Optional packs** shows the state and has the
+  button, and a repair of a damaged replaced pack says where the update is. The user guide no longer calls OCR planned. The manual check is in the queue.
 - 2026-12-27 — llm:claude-opus-5-6 — S2.9 and S2.3 done in one commit, because the tests of the one need the other; SPEC-0013-R50 is Implemented. An
   engine with OCR on and a replaced pack downloads the new one after the start, proves it, and uses it, and an action of the user ends
   that download within a moment, also when the source hangs (D9). The commit of S2.2 had left the check `inspection` red, because only

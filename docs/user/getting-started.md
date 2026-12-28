@@ -99,7 +99,7 @@ extension is never queued, and binary content is not parsed as text.
 
 | Format | Extensions | What Seeky indexes |
 |---|---|---|
-| PDF | `pdf` | Text layer and page numbers. Scanned pages need OCR (planned). |
+| PDF | `pdf` | Text layer and page numbers. Scanned pages are read with OCR. |
 | Word | `docx` | Paragraphs |
 | Excel / OpenDocument Calc | `xlsx`, `xls`, `ods` | Sheet cells |
 | PowerPoint / OpenDocument Impress | `pptx`, `odp` | Slide text and speaker notes |
@@ -115,9 +115,17 @@ Notes:
 
 - **PDF extraction needs PDFium**, a native library. Without it, PDFs are not
   indexed by content; see [Troubleshooting](troubleshooting.md#pdf-files-are-not-searchable).
-- **Scanned PDFs and images** are not read yet. OCR is an optional CPU asset pack
-  in the product design ([SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md)) and
-  is planned.
+- **Scanned PDFs and images** are read with OCR on your computer
+  ([SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md)). The OCR pack is part of
+  the first-run download. In **Settings › Indexing**, **Scan text in scanned
+  PDFs (OCR)** is on by default and **Index text in images (OCR)** is off.
+- **Seeky updates the OCR pack that you use by itself.** When an update of Seeky
+  comes with a newer pack and OCR is on, Seeky downloads it after it starts, or
+  when you turn OCR on. With OCR off it does not. It downloads only this pack, a
+  few megabytes, from Seeky's release page on GitHub, and sends nothing about you
+  or your files. The old pack keeps working until the new one has proved that it
+  reads a page, and it stays if anything fails. **Settings › Optional packs**
+  shows where the update stands and has an **Update now** button.
 - **Source code** is opt-in in the product design, default off
   ([ADR-0024](../adr/0024-source-code-indexing-opt-in.md)); the Settings control
   is planned, and until it ships the current build indexes code files it finds
@@ -239,7 +247,6 @@ first place to look when semantic search or PDF extraction is unavailable.
 | Retrieval-backed folder, type, date, and size filters | WP-7.5 |
 | Code-indexing opt-in control, advanced diagnostics, third-party notices | WP-7.6 |
 | Reranking | Phase 4 |
-| OCR for scanned PDFs and images | WP-3.8 |
 | Image search (optional visual pack) | Phase 10 |
 | Windows ARM64 installer | Not shipped in 1.0 |
 

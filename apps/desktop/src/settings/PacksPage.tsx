@@ -17,7 +17,7 @@ export function PacksPage({
   const packProgress =
     state.packProgress && downloadProgress(state.packProgress);
   // R46: only a pack the engine's capability list supports is rendered.
-  const packs = packEntries(state.packs);
+  const packs = packEntries(state.packs, state.ocrUpdate);
 
   return (
     <div className="settings-preference-group">
@@ -74,7 +74,17 @@ export function PacksPage({
                       <span>{pack.spdx}</span>
                     </span>
                   </div>
-                  {pack.action !== null && (
+                  {pack.action === "update" && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={state.ocrUpdateRequested}
+                      onClick={() => void controller.updateOcrPack()}
+                    >
+                      {t("settings.packs.ocr.action.update")}
+                    </button>
+                  )}
+                  {(pack.action === "install" || pack.action === "remove") && (
                     <button
                       type="button"
                       className="secondary"

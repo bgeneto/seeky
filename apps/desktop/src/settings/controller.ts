@@ -17,6 +17,7 @@ import type {
   ConfigSnapshotView,
   GlobalShortcutStatus,
   GpuDevicePreferences,
+  OcrUpdate,
   OptionalPack,
   ProviderBenchmarkReport,
   ProviderDiagnostics,
@@ -54,6 +55,10 @@ export type SettingsState = {
   capabilities: ProvisionCapabilities | null;
   /** Optional packs from the same read. `null` until it returns (R46). */
   packs: OptionalPack[] | null;
+  /** The update of a replaced OCR pack, from the same read (R157). */
+  ocrUpdate: OcrUpdate;
+  /** True while the request of the update button has no answer. */
+  ocrUpdateRequested: boolean;
   /** Why `packs` could not be read. */
   packsError: MessageKey | null;
   /** The schema-2 snapshot, read only when the disclosure opens (R42). */
@@ -202,6 +207,8 @@ export interface SettingsController {
   installAndEnableRerankerPack(): Promise<void>;
   /** WP-4.8 / D-0177: remove the installed opt-in CPU reranker pack. */
   removeRerankerPack(): Promise<void>;
+  /** R157: start the update of a replaced OCR pack now. */
+  updateOcrPack(): Promise<void>;
   /** R83: persist `providers.use_gpu_for_background_indexing`. */
   setUseGpuForBackgroundIndexing(enabled: boolean): Promise<void>;
   /** SPEC-0012-R4, R5: run quick CPU-vs-WebGPU speed check and persist measurements. */
@@ -223,6 +230,8 @@ export function initialSettingsState(): SettingsState {
     diagnosticsUnsupported: false,
     capabilities: null,
     packs: null,
+    ocrUpdate: "none",
+    ocrUpdateRequested: false,
     packsError: null,
     snapshot: null,
     snapshotLoading: false,
@@ -347,7 +356,17 @@ export function createSettingsController(
     await readDiagnostics();
   }
 
-  async function refreshCapabilities() {
+  /**
+   * One read after the other: the update of the OCR pack can begin and end at
+   * once, and the older answer must not stay.
+   */
+  let capabilitiesRead: Promise<void> = Promise.resolve();
+  function refreshCapabilities(): Promise<void> {
+    capabilitiesRead = capabilitiesRead.then(readCapabilities);
+    return capabilitiesRead;
+  }
+
+  async function readCapabilities() {
     try {
       const projection = await api.getCapabilitiesProjection();
       if (!stopped) {
@@ -355,6 +374,7 @@ export function createSettingsController(
           ...state,
           capabilities: projection.capabilities,
           packs: projection.packs,
+          ocrUpdate: projection.ocr_update ?? "none",
           packsError: null,
         });
       }
@@ -829,7 +849,21 @@ export function createSettingsController(
       (ocrEnabled) => ({ ocrEnabled, ocrError: null }),
       { ocrError: "errors.settings.ocr" },
     );
-    if (saved) await refreshRouting();
+    // With OCR off no update is due (R157).
+    if (saved) await Promise.all([refreshRouting(), refreshCapabilities()]);
+  }
+
+  async function updateOcrPack() {
+    if (stopped || state.ocrUpdateRequested) return;
+    publish({ ...state, ocrUpdateRequested: true });
+    try {
+      await api.updateOcrPack();
+    } catch {
+      // R157: a failed update shows nothing; the state says that one waits.
+    }
+    await refreshCapabilities();
+    if (!stopped) publish({ ...state, ocrUpdateRequested: false });
+    await refreshRouting();
   }
 
   async function installWebgpuPack() {
@@ -1224,6 +1258,7 @@ export function createSettingsController(
     installRerankerPack,
     installAndEnableRerankerPack,
     removeRerankerPack,
+    updateOcrPack,
     setUseGpuForBackgroundIndexing,
     runProviderBenchmark,
     discardCalibration,

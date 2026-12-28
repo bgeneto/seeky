@@ -878,6 +878,31 @@ impl Provisioner {
         manifest: &VerifiedManifest,
         profile: &TargetProfile,
     ) -> Result<ProvisionPlan, ProvisionError> {
+        self.plan_set(manifest, profile, false)
+    }
+
+    /// The default set as the interface shows it (SPEC-0014-R157): an installed
+    /// replaced OCR pack counts as installed, unless something else of the set
+    /// is missing, because an apply then downloads the new OCR pack too. The
+    /// optional WebGPU companion does not count for this. Not a plan to apply.
+    ///
+    /// # Errors
+    ///
+    /// As [`Provisioner::plan`].
+    pub fn plan_to_show(
+        &self,
+        manifest: &VerifiedManifest,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.plan_set(manifest, profile, true)
+    }
+
+    fn plan_set(
+        &self,
+        manifest: &VerifiedManifest,
+        profile: &TargetProfile,
+        shown: bool,
+    ) -> Result<ProvisionPlan, ProvisionError> {
         let selection = select_assets(manifest, profile);
         // Reranker packs stay opt-in: only `plan_reranker_pack` selects them.
         // Execution-provider packs are opt-in too, with one exception: ADR-0073
@@ -899,9 +924,8 @@ impl Provisioner {
             })
             .collect();
         self.check_licences(selected.iter())?;
-        let mut to_download = Vec::new();
+        let mut incomplete = Vec::new();
         let mut already_valid = Vec::new();
-        let mut required_bytes = 0_u64;
 
         for asset in selected {
             let missing = self.missing_files(&asset)?;
@@ -909,16 +933,37 @@ impl Provisioner {
                 already_valid.push(asset);
                 continue;
             }
-            required_bytes = required_bytes.saturating_add(
-                asset
-                    .files
-                    .iter()
-                    .filter(|file| missing.contains(&file.role))
-                    .map(|file| file.bytes)
-                    .fold(0_u64, u64::saturating_add),
-            );
-            to_download.push(asset);
+            let bytes = asset
+                .files
+                .iter()
+                .filter(|file| missing.contains(&file.role))
+                .map(|file| file.bytes)
+                .fold(0_u64, u64::saturating_add);
+            incomplete.push((asset, bytes));
         }
+
+        // Before the free space is checked: a disk too full for an update that
+        // runs by itself is no error of the view.
+        if shown
+            && self.replaced_by(AssetClass::OcrPack).is_some()
+            && incomplete.iter().all(|(asset, _)| {
+                matches!(
+                    asset.class,
+                    AssetClass::OcrPack | AssetClass::ExecutionProvider
+                )
+            })
+        {
+            let (packs, rest): (Vec<_>, Vec<_>) = incomplete
+                .into_iter()
+                .partition(|(asset, _)| asset.class == AssetClass::OcrPack);
+            already_valid.extend(packs.into_iter().map(|(asset, _)| asset));
+            incomplete = rest;
+        }
+        let required_bytes = incomplete
+            .iter()
+            .map(|(_, bytes)| *bytes)
+            .fold(0_u64, u64::saturating_add);
+        let to_download: Vec<AssetEntry> = incomplete.into_iter().map(|(asset, _)| asset).collect();
 
         if required_bytes > 0 {
             let available = self.free_space.available_bytes(&self.config.data_dir)?;

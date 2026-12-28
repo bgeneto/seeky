@@ -80,6 +80,9 @@ pub(crate) struct RepairOutcomeView {
     pub assets: Vec<RepairAssetView>,
     /// Total bytes downloaded during the repair.
     pub bytes_downloaded: u64,
+    /// A damaged replaced OCR pack was not fetched, and a newer pack is
+    /// offered for it (SPEC-0013-R48).
+    pub ocr_update_offered: bool,
 }
 
 impl RepairOutcomeView {
@@ -111,9 +114,16 @@ impl RepairOutcomeView {
                 },
             })
             .collect();
+        // An offer that names a pack which is not installed offers the one that
+        // replaces a damaged pack.
+        let ocr_update_offered = outcome.offer.as_ref().is_some_and(|offer| {
+            offer.asset.as_str().starts_with("ocr/")
+                && outcome.assets.iter().all(|(id, _)| *id != offer.asset)
+        });
         Self {
             assets,
             bytes_downloaded: outcome.bytes_downloaded,
+            ocr_update_offered,
         }
     }
 }
@@ -132,6 +142,53 @@ pub(crate) async fn repair_assets(state: State<'_, Engine>) -> Result<RepairOutc
 
 #[cfg(test)]
 mod tests {
+    use super::RepairOutcomeView;
+    use seeky_engine::{AssetRepair, CapabilityFailure, ProvisionCapabilities, RepairOutcome};
+    use seeky_provision::{DEFAULT_CHANNEL, RepairOffer, embedded_manifest_bytes, parse_manifest};
+
+    /// SPEC-0013-R48, SPEC-0014-R157: the webview hears when a repair offers
+    /// another OCR pack for a damaged replaced one, and only then.
+    #[test]
+    fn a_repair_says_when_it_offers_another_ocr_pack() {
+        let manifest =
+            parse_manifest(embedded_manifest_bytes(DEFAULT_CHANNEL).expect("embedded manifest"))
+                .expect("parse manifest");
+        let ocr = manifest
+            .assets
+            .iter()
+            .map(|asset| asset.id.clone())
+            .find(|id| id.as_str().starts_with("ocr/"))
+            .expect("an OCR pack");
+        let other = manifest
+            .assets
+            .iter()
+            .map(|asset| asset.id.clone())
+            .find(|id| !id.as_str().starts_with("ocr/"))
+            .expect("another asset");
+        let view = |damaged: &_, offered: &_| {
+            let failure = CapabilityFailure::RepairRequired(Clone::clone(damaged));
+            RepairOutcomeView::from_outcome(&RepairOutcome {
+                assets: vec![(
+                    Clone::clone(damaged),
+                    AssetRepair::Failed {
+                        reason: failure.clone(),
+                    },
+                )],
+                bytes_downloaded: 0,
+                offer: Some(RepairOffer {
+                    asset: Clone::clone(offered),
+                    failure,
+                }),
+                capabilities: ProvisionCapabilities::new([]),
+            })
+        };
+
+        // The damaged pack is not the one that is offered.
+        assert!(view(&other, &ocr).ocr_update_offered);
+        assert!(!view(&ocr, &ocr).ocr_update_offered);
+        assert!(!view(&other, &other).ocr_update_offered);
+    }
+
     /// SPEC-0013 §5.6, R16: neither command's error names a path, a server, or
     /// user data; it is the engine's typed token and the webview localizes it.
     #[test]

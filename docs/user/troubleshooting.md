@@ -178,9 +178,10 @@ cannot be read by content.
 4. Other formats are unaffected, and the PDFs stay findable by name and path
    while their text is unavailable.
 5. A PDF that contains only scanned images still has no text layer after PDFium
-   works. OCR is a planned optional pack
-   ([SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md)); until it ships, those
-   pages are not searchable by their contents.
+   works. OCR reads its pages
+   ([SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md)): check that the first-run
+   download is done and that **Scan text in scanned PDFs (OCR)** is on in
+   **Settings › Indexing**.
 
 ## The first index is slow
 

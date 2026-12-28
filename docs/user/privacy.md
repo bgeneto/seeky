@@ -28,8 +28,7 @@ Choosing a different data directory is not exposed in the interface yet.
 ## What can use the network
 
 Only **asset provisioning**: fetching the signed manifest and the public model,
-runtime, and optional pack files that Seeky needs. In the current build there is
-no provisioning screen; when it ships (WP-6.3), it works as follows:
+runtime, and optional pack files that Seeky needs. It works as follows:
 
 - The download is a read-only HTTPS request to the public `seeky` asset bucket.
   There are no client credentials, tokens, or accounts.
@@ -44,6 +43,13 @@ no provisioning screen; when it ships (WP-6.3), it works as follows:
 - No application self-update is assumed: the architecture keeps updates
   manifest-driven and excludes a silent binary self-update unless a later
   decision adds a signed updater.
+
+**The update of the OCR pack** is the one download that starts without a click.
+When an update of Seeky comes with a newer text recognition pack and OCR is on,
+Seeky downloads that pack, a few megabytes, from Seeky's release page on GitHub:
+after it starts, or when you turn OCR on, and never with OCR off. The request
+carries nothing about you or your files. The old pack keeps working until the new
+one has proved that it reads a page.
 
 Seeky has no other network features: no cloud sync, no LAN access, no remote
 search, no connector or API server, and no content upload of any kind.

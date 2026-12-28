@@ -34,7 +34,7 @@ descrever como funcionalidades disponíveis.
 | Instalação | Instaladores não assinados para Windows x64 (MSI, NSIS) e Linux x86_64 (AppImage, `.deb`, `.rpm`) | Instaladores assinados para Windows e Linux; o macOS não faz parte do lançamento atual |
 | Pesquisa | Nome, palavras (BM25) e significado quando há um modelo local configurado | Resultados progressivos Instant → Hybrid → Refined |
 | Modelos | Lidos de caminhos locais explícitos, nunca descobertos noutra instalação | Transferência verificada em segundo plano no primeiro arranque, reparação, pacote offline |
-| OCR para PDF digitalizado e imagens | Indisponível | Pacote de recursos opcional para CPU |
+| OCR para PDF digitalizado e imagens | Pacote para CPU na primeira transferência, com um interruptor em Configurações | Pacote de recursos opcional para CPU |
 | Pesquisa de imagens | Indisponível | Pacote visual opcional |
 
 ## Escolher uma GPU
