@@ -191,6 +191,8 @@
   "search.history.clear.confirm": "Delete history",
   "search.history.clear.cancel": "Cancel",
   "search.history.error": "Could not update search history.",
+  "search.history.search.label": "Search history",
+  "search.history.search.noMatch": "No matching searches.",
   "preview.kicker": "Preview",
   "preview.action.close": "Close preview",
   "preview.action.resize": "Resize preview",

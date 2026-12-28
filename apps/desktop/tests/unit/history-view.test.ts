@@ -1,4 +1,5 @@
-// Search history on the Search view (SPEC-0014-R72, R73, R74, R77, R78, R79).
+// Search history on the Search view (SPEC-0014-R72, R73, R74, R77, R78, R79,
+// R158).
 // Every component test mounts the real `SearchView` over the fake transport;
 // no Tauri global is stubbed (SPEC-0014 §4.14).
 import assert from "node:assert/strict";
@@ -20,7 +21,10 @@ import {
   resetHistoryGate,
   setKnownHistoryEnabled,
 } from "../../src/search/historyGate.ts";
-import { recordedAtSeconds } from "../../src/search/historyList.ts";
+import {
+  filterHistory,
+  recordedAtSeconds,
+} from "../../src/search/historyList.ts";
 import { applyThemeToRoot } from "../../src/theme/theme.ts";
 import { fakeSearch } from "./desktop-fixtures.ts";
 import { makeHit, makeUpdate } from "./search-fixtures.ts";
@@ -615,6 +619,129 @@ describe("delete and clear history (SPEC-0014-R77)", () => {
     // Delete final remaining row -> focus moves to the History disclosure.
     await user.keyboard("{Delete}");
     assert.equal(document.activeElement, toggle);
+  });
+});
+
+describe("search in the history (SPEC-0014-R158)", () => {
+  afterEach(() => {
+    resetDom();
+    resetHistoryGate();
+  });
+
+  /** `count` entries, the newest first; one of them is the edital of the UnB. */
+  const many = (count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      makeEntry(
+        String(index),
+        index === 4 ? "Diário Oficial UnB" : `needle ${index}`,
+        1_710_000_000_000 - index,
+      ),
+    );
+  const field = (locale: CatalogLocale = "en") =>
+    screen.queryByRole("textbox", {
+      name: CATALOGS[locale]["search.history.search.label"],
+    }) as HTMLInputElement | null;
+  const shown = () =>
+    screen
+      .queryAllByRole("option")
+      .map((row) => row.querySelector(".history-query")?.textContent);
+
+  // SPEC-0014-R158
+  test("history_search_matches_parts_of_words_in_any_order", () => {
+    const entries = [
+      "meu concurso UnB edital 80/2026",
+      "edital 668",
+      "diário oficial",
+      "100% (a+b)",
+    ].map((query, index) => makeEntry(String(index), query, index));
+    const found = (search: string) =>
+      filterHistory(entries, search).map((entry) => entry.id);
+
+    assert.deepEqual(found("edit"), ["0", "1"], "the order stays");
+    assert.deepEqual(found("80 unb conc"), ["0"], "every word, any order");
+    assert.deepEqual(found("edital diario"), [], "every word is needed");
+    assert.deepEqual(found("DIARIO"), ["2"], "no case, no accents");
+    assert.deepEqual(found("dia\u0301rio"), ["2"], "decomposed accents");
+    assert.deepEqual(found("(a+b"), ["3"], "signs are plain text");
+    assert.deepEqual(found("  "), ["0", "1", "2", "3"]);
+  });
+
+  // SPEC-0014-R158
+  test("history_search_shows_only_above_ten_entries", async () => {
+    await mountSearchWithHistory(many(10));
+    await openHistory();
+    assert.equal(field(), null);
+    resetDom();
+
+    for (const locale of ["en", "pt"] as const) {
+      await mountSearchWithHistory(many(11), locale);
+      await openHistory(locale);
+      assert.ok(field(locale));
+      resetDom();
+    }
+  });
+
+  // SPEC-0014-R158
+  test("history_search_filters_the_list_without_the_engine", async () => {
+    const { fake, controller } = await mountSearchWithHistory(many(12));
+    const { user, toggle } = await openHistory();
+    const before = fake.commands().length;
+
+    await user.type(field()!, "ofic diar");
+    assert.deepEqual(shown(), ["Diário Oficial UnB"]);
+    await user.type(field()!, "x");
+    assert.deepEqual(shown(), []);
+    assert.ok(screen.getByText(en["search.history.search.noMatch"]));
+    assert.equal(fake.commands().length, before, "no command is called");
+    assert.equal(controller.getState().draft, "needle");
+
+    // The next time the list is whole again.
+    await user.keyboard("{Escape}");
+    assert.ok(document.activeElement === toggle, "the toggle has the focus");
+    await user.click(toggle);
+    assert.equal(field()!.value, "");
+    assert.equal(shown().length, 12);
+  });
+
+  // SPEC-0014-R158
+  test("history_search_works_from_the_keyboard", async () => {
+    const { controller } = await mountSearchWithHistory(many(12));
+    const { user } = await openHistory();
+
+    await user.type(field()!, "needle 1{ArrowDown}");
+    const list = screen.getByRole("listbox");
+    assert.ok(document.activeElement === list, "the list has the focus");
+    assert.deepEqual(shown(), ["needle 1", "needle 10", "needle 11"]);
+    await user.keyboard("{ArrowDown}");
+    assert.equal(list.getAttribute("aria-activedescendant"), "history-row-1");
+
+    await user.clear(field()!);
+    await user.type(field()!, "unb{Enter}");
+    assert.equal(controller.getState().draft, "Diário Oficial UnB");
+  });
+
+  // SPEC-0014-R158, SPEC-0014-R77
+  test("deleting_a_match_keeps_the_history_search_usable", async () => {
+    const { fake } = await mountSearchWithHistory(many(12));
+    const { user } = await openHistory();
+
+    await user.type(field()!, "unb{ArrowDown}{Delete}");
+    assert.deepEqual(
+      fake.invocations.find((c) => c.command === "delete_search_history")?.args,
+      { id: "4" },
+    );
+    assert.deepEqual(shown(), []);
+    assert.ok(document.activeElement === field(), "the field has the focus");
+
+    // With ten entries left the field goes, and its filter goes with it.
+    await user.clear(field()!);
+    await user.type(field()!, "needle 11{ArrowDown}{Delete}");
+    assert.equal(field(), null);
+    assert.equal(shown().length, 10);
+    assert.ok(
+      document.activeElement === screen.getByRole("listbox"),
+      "the list has the focus",
+    );
   });
 });
 

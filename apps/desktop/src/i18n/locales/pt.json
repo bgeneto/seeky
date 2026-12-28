@@ -191,6 +191,8 @@
   "search.history.clear.confirm": "Excluir histórico",
   "search.history.clear.cancel": "Cancelar",
   "search.history.error": "Não foi possível atualizar o histórico de busca.",
+  "search.history.search.label": "Buscar no histórico",
+  "search.history.search.noMatch": "Nenhuma busca encontrada.",
   "preview.kicker": "Pré-visualização",
   "preview.action.close": "Fechar pré-visualização",
   "preview.action.resize": "Redimensionar pré-visualização",

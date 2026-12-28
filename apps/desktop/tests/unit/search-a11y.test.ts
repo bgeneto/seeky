@@ -144,7 +144,7 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
     assert.match(globalRule, /outline-offset:\s*2px/);
 
     // The only suppressed outlines are paired with a visible replacement:
-    // the search box, the active result, and the resizer each paint their own.
+    // the two search boxes, the active result, and the resizer paint their own.
     const css = await readFile(APP_CSS, "utf8");
     const suppressed = new Set<string>();
     for (const match of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
@@ -152,6 +152,7 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
       suppressed.add(match[1].trim());
     }
     assert.deepEqual([...suppressed].sort(), [
+      ".history-search input",
       ".preview-resizer:focus-visible",
       ".result-list:focus-visible:has(.result.selected)",
       ".searchbox input",
@@ -160,6 +161,11 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
       css,
       /\.searchbox:focus-within\s*\{[^}]*border-color:\s*var\(--color-focusRing\)/,
       "the search box paints the focus ring on its wrapper",
+    );
+    assert.match(
+      css,
+      /\.history-search:focus-within\s*\{[^}]*border-color:\s*var\(--color-focusRing\)/,
+      "the history search paints the focus ring on its wrapper",
     );
     assert.match(
       css,

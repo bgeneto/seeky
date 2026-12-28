@@ -19,6 +19,10 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Added
+
+- **History** has a search field below the list when more than 10 searches are saved. It finds parts of words, in any order, with or without accents and capitals.
+
 ## 0.8.0 - 2026-12-28
 
 ### Added

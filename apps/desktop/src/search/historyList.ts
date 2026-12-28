@@ -68,3 +68,31 @@ export function indexOfEntry(
   if (id === null) return -1;
   return entries.findIndex((entry) => entry.id === id);
 }
+
+/** The History list has a search field when it holds more entries than this (R158). */
+export const HISTORY_SEARCH_MIN_ENTRIES = 10;
+
+/** Text as the history search compares it: no case and no Latin accents. */
+function foldForSearch(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+/**
+ * The entries whose query contains every word of `search`, in any order and
+ * also as a part of a longer word (R158). The order of `entries` stays, and a
+ * blank `search` keeps them all.
+ */
+export function filterHistory(
+  entries: readonly SearchHistoryEntry[],
+  search: string,
+): readonly SearchHistoryEntry[] {
+  const words = foldForSearch(search).split(/\s+/).filter(Boolean);
+  if (words.length === 0) return entries;
+  return entries.filter((entry) => {
+    const query = foldForSearch(entry.query);
+    return words.every((word) => query.includes(word));
+  });
+}
