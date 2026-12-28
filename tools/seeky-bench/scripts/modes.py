@@ -6,7 +6,8 @@ when it ends.  Between the two lines this script reads the meters: the
 processor package (PDH), the NVIDIA card (NVML), and the busy time of every
 logical processor.  It reads them again at rest before and after each run, and
 rejects a run when the machine was not quiet, because then it would measure
-another program too.
+another program too.  A card keeps a high clock, and up to 150 W more, for many
+seconds after its work, so the reading after a run waits until it has fallen.
 
 Stdlib only, Windows meters, no path in the files that it writes.  Offline
 evidence tooling for `tools/seeky-bench`; it never ships (ADR-0008).
@@ -33,6 +34,7 @@ from pathlib import Path
 SEED = 20261227
 REST_SECONDS = 1.0
 SETTLE_SECONDS = 0.5
+CARD_SECONDS = 60.0
 NOTE_SECONDS = 15.0
 MAX_FAILURES = 3
 COLUMNS = (
@@ -84,6 +86,13 @@ def judge(before: float | None, after: float | None, quiet: float, drift: float)
     if abs(after - before) > drift:
         return f"the power at rest moved from {before:.1f} W to {after:.1f} W"
     return None
+
+
+def judge_card(before: float | None, after: float | None, drift: float) -> str | None:
+    """Why a run does not count, from the power of the card at rest around it."""
+    if None in (before, after) or abs(after - before) <= drift:
+        return None
+    return f"the card at rest moved from {before:.1f} W to {after:.1f} W"
 
 
 def work_of(args: list[str]) -> str | None:
@@ -315,6 +324,17 @@ def wait_for_quiet(meters, quiet: float, deadline: float, clock, sleep) -> Readi
     return None
 
 
+def rest_after(meters, before: Reading, drift: float, clock, sleep) -> Reading:
+    """A reading at rest after a run, once the card is back near its power before it."""
+    end = clock() + CARD_SECONDS
+    while True:
+        reading = measure_rest(meters, sleep)
+        if None in (before.card_watts, reading.card_watts):
+            return reading
+        if reading.card_watts - before.card_watts <= drift or clock() >= end:
+            return reading
+
+
 def run_command(bench: list[str], case: dict, meters, timeout: float) -> tuple[Reading, dict]:
     """One run in empty temporary folders: the reading between the marks, and the JSON."""
     with tempfile.TemporaryDirectory(prefix="seeky-modes-", ignore_cleanup_errors=True) as folder:
@@ -324,7 +344,8 @@ def run_command(bench: list[str], case: dict, meters, timeout: float) -> tuple[R
             path.mkdir()
             command += [flag, str(path)]
         process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
+            command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            env={**os.environ, **case.get("env", {})},
         )
         timer = threading.Timer(timeout, process.kill)  # Ends only our own child.
         timer.start()
@@ -378,11 +399,11 @@ def measure(bench, cases, settings, meters, clock=time.monotonic, sleep=time.sle
                 record["reason"] = str(error)
             else:
                 sleep(SETTLE_SECONDS)
-                after = measure_rest(meters, sleep)
+                after = rest_after(meters, before, settings["drift_watts"], clock, sleep)
                 record["reason"] = judge_result(work_of(case["args"]), result) or judge(
                     before.package_watts, after.package_watts,
                     settings["quiet_watts"], settings["drift_watts"],
-                )
+                ) or judge_card(before.card_watts, after.card_watts, settings["drift_watts"])
                 record["accepted"] = record["reason"] is None
                 record["checked"] = None not in (before.package_watts, after.package_watts)
                 record.update(rest_after=dataclasses.asdict(after), run=dataclasses.asdict(run))
@@ -409,6 +430,9 @@ def load_cases(path: Path) -> list[dict]:
             raise ValueError(f"case {name}: args is not a list of texts")
         if any(arg.split("=")[0] in ("--output", "--data-dir") for arg in args):
             raise ValueError(f"case {name}: the script sets --output and --data-dir itself")
+        env = case.get("env", {})
+        if not isinstance(env, dict) or not all(isinstance(value, str) for value in env.values()):
+            raise ValueError(f"case {name}: env is not an object of texts")
     if len({case["name"] for case in cases}) != len(cases):
         raise ValueError("two cases have the same name")
     return cases
@@ -417,7 +441,7 @@ def load_cases(path: Path) -> list[dict]:
 def main(argv: list[str] | None = None, meters=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bench", required=True, type=Path, help="seeky-bench.exe")
-    parser.add_argument("--cases", required=True, type=Path, help="JSON list of name and args")
+    parser.add_argument("--cases", required=True, type=Path, help="JSON list of name, args, and variables of the environment (env, optional)")
     parser.add_argument("--output", required=True, type=Path, help="folder for runs.json and summary.md")
     parser.add_argument("--rounds", type=int, default=3, help="accepted runs of each case")
     parser.add_argument("--max-minutes", type=float, default=10)

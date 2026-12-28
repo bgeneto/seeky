@@ -77,7 +77,7 @@ speed do not change.
   quieter default after the update. The changelog and the user guide say so.
 - Full speed needs more power than before. That is what it is for, and it ends by itself.
 - **When the card always has work, it needs less energy for a passage of text than 4 efficient
-  cores** (249 against 376 J for 1,000). In the engine it mostly waits, and then it needs more (1,239
+  cores** (341 against 411 J for 1,000). In the engine it mostly waits, and then it needs more (about 1,300
   against 824 J for 1,000 files, compared with the default before). The final report of the plan
   compares again. If the engine learns to keep the card at work, a new ADR may change decision 4
   for text.
@@ -93,7 +93,7 @@ speed do not change.
 | Connect the CPU-share cap as it was specified | Work and rest at full clock is the expensive way to be slow |
 | 6 or 8 efficient threads | The same energy for each passage. 6 threads need 40 % (text, on the limit) and 46 % (OCR) of the power of the default before, 8 need 49 % and 53 %. The goal is at most 40 % for both |
 | The card in the default mode, with rests | At half the time at work, each passage costs about 1.9 times the energy (measured) |
-| The card for OCR in the default mode | 12,900 to 13,900 J for 1,000 pages, and 10,300 J on 4 efficient cores |
+| The card for OCR in the default mode | 18,100 to 18,800 J for 1,000 pages, and 9,700 J on 4 efficient cores |
 | Full speed on performance cores only | Slower than the default before for text (222 against 238 passages/s). A processor with only 2 of them would have 2 threads |
 | A slider for the threads | ADR-0012. Two modes that differ are enough |
 | A record of the speed test for each number of threads | Each mode would need its own test, and the comparison on real batches answers the same question |
@@ -105,3 +105,7 @@ desktop with 8 performance and 16 efficient cores. The cost of rests on the card
 [measurements.md](../plans/2026-12-27-economical-and-full-speed-modes/measurements.md), section 2. A
 processor with one kind of core, a notebook, and Windows 10 were not measured. S5 is missed in both
 modes today (2.4 to 2.9; budget 1.5), and this decision must not make it worse.
+
+Correction, 2026-12-27: the energy of the card was measured too small at first (249 J for text, 12,900 to 13,900 J
+for OCR, 1,239 J for the engine). The numbers above are the corrected ones of the report. They change no part of the decision: the card costs
+more than was known, and the default mode leaves it alone.

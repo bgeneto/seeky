@@ -8,9 +8,12 @@
 //! on another thread. The pages are read by the rasterizers of the application
 //! with its default settings, one page at a time, as its OCR step does.
 //!
-//! Inputs may be private documents. Nothing about them is written: no file
-//! name, no path, no recognized text. Pages are labelled by ordinal only, and
-//! the report carries counts and timings.
+//! Inputs may be private documents. By default nothing about them is written:
+//! no file name, no path, no recognized text. Pages are labelled by ordinal
+//! only, and the report carries counts and timings. `--text-dir` is the one
+//! exception, for public test pages: it writes the recognized text of each page
+//! under its ordinal to an empty folder outside every Git repository.
+//! `results.json` never holds text.
 //!
 //! Development inputs, read by the harness (never by a release engine):
 //! `SEEKY_ORT_LIB`, `SEEKY_WEBGPU_LIB`, `SEEKY_OCR_DIR`, and `SEEKY_PDFIUM_DLL`.
@@ -34,6 +37,7 @@ use crate::environment::RunConfig;
 
 use crate::perf::platform::current_rss_bytes;
 use crate::perf::stats::{interference_ratio, latency_metrics};
+use crate::private_index::refuse_repository;
 use crate::{Failure, Result};
 
 /// O1: CPU default tier, seconds per page at p95.
@@ -473,6 +477,8 @@ struct Recognized {
     rec_ms: Option<f64>,
     /// Whether the page produced any text.
     has_text: bool,
+    /// The recognized text; written only for `--text-dir`.
+    text: String,
 }
 
 fn recognize(engine: &dyn OcrEngine, label: &str, page: ImageInput<'_>) -> Result<Recognized> {
@@ -487,7 +493,27 @@ fn recognize(engine: &dyn OcrEngine, label: &str, page: ImageInput<'_>) -> Resul
         det_ms: stages.map(|timings| timings.detection.as_secs_f64() * 1_000.0),
         rec_ms: stages.map(|timings| timings.recognition.as_secs_f64() * 1_000.0),
         has_text: !text.text.trim().is_empty(),
+        text: text.text,
     })
+}
+
+/// The folder of `--text-dir`: empty and outside every Git repository, so that
+/// no text is committed by accident or mixed with that of another run.
+fn prepare_text_dir(dir: &Path) -> Result<()> {
+    refuse_repository(dir, "--text-dir")?;
+    let failure = |error: std::io::Error| Failure::usage(format!("--text-dir: {}", error.kind()));
+    std::fs::create_dir_all(dir).map_err(failure)?;
+    if std::fs::read_dir(dir).map_err(failure)?.next().is_some() {
+        return Err(Failure::usage("--text-dir must be an empty folder"));
+    }
+    Ok(())
+}
+
+/// The text of one page, in a file named by its ordinal label.
+fn write_page_text(dir: &Path, label: &str, text: &str) -> Result<()> {
+    let name = format!("{}.txt", label.replace('/', "-"));
+    std::fs::write(dir.join(name), text)
+        .map_err(|error| Failure::report(format!("--text-dir: {label}: {}", error.kind())))
 }
 
 /// What the timed passes over the pages gave.
@@ -503,8 +529,14 @@ struct Passes {
 }
 
 /// A discarded warm-up on the first page, then the timed passes. The raster time
-/// and the skipped pages are those of the first pass.
-fn measure_pages(engine: &dyn OcrEngine, pages: &PageSet, repetitions: u64) -> Result<Passes> {
+/// and the skipped pages are those of the first pass, which also writes the text
+/// of each page to `text_dir`, outside the timed part.
+fn measure_pages(
+    engine: &dyn OcrEngine,
+    pages: &PageSet,
+    repetitions: u64,
+    text_dir: Option<&Path>,
+) -> Result<Passes> {
     pages.walk(|label, decoded| {
         let Ok(page) = decoded else {
             return Ok(ControlFlow::Continue(()));
@@ -535,6 +567,9 @@ fn measure_pages(engine: &dyn OcrEngine, pages: &PageSet, repetitions: u64) -> R
                 passes.timings.rec_ms.push(rec);
             }
             if first {
+                if let Some(dir) = text_dir {
+                    write_page_text(dir, &label, &measured.text)?;
+                }
                 passes.timings.raster_ms.push(page.raster_ms);
                 passes.with_text += usize::from(measured.has_text);
                 passes.labels.push(label);
@@ -564,12 +599,13 @@ struct Window<L> {
 fn measure_window<L>(
     pages: &PageSet,
     repetitions: u64,
+    text_dir: Option<&Path>,
     load: impl FnOnce() -> Result<(Arc<dyn OcrEngine>, L)>,
 ) -> Result<Window<L>> {
     let baseline_rss = current_rss_bytes().unwrap_or(0);
     let sampler = PeakRss::start();
     let (engine, loaded) = load()?;
-    let passes = measure_pages(engine.as_ref(), pages, repetitions)?;
+    let passes = measure_pages(engine.as_ref(), pages, repetitions, text_dir)?;
     Ok(Window {
         engine,
         loaded,
@@ -651,6 +687,8 @@ pub struct OcrOptions {
     pub pages: PathBuf,
     /// Output directory (results.json).
     pub output: PathBuf,
+    /// Folder for the recognized text of public test pages; none by default.
+    pub text_dir: Option<PathBuf>,
     /// Timed passes over the page set (a warm-up pass is discarded).
     pub repetitions: u64,
     /// Synthetic no-text pages for O4b.
@@ -665,9 +703,27 @@ pub struct OcrOptions {
 ///
 /// # Errors
 ///
-/// A usage error for missing inputs, a dataset error for unreadable pages, or
-/// an engine error from the OCR runtime.
+/// A usage error for missing inputs or a refused text folder, a dataset error
+/// for unreadable pages, or an engine error from the OCR runtime.
 pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_json::Value> {
+    run_with(options, search, |cache, measurements| {
+        load_engine(cache, options.backend, measurements)
+    })
+}
+
+/// [`run`] with the load of the engine given: the engine, its load time, and its
+/// warnings.
+fn run_with(
+    options: &OcrOptions,
+    search: Option<SearchSide>,
+    load: impl FnOnce(
+        &Path,
+        Option<&MeasurementTable>,
+    ) -> Result<(Arc<dyn OcrEngine>, f64, Vec<String>)>,
+) -> Result<serde_json::Value> {
+    if let Some(dir) = &options.text_dir {
+        prepare_text_dir(dir)?;
+    }
     let rasterizers = DocumentRasterizers::new(env_path("SEEKY_PDFIUM_DLL"));
     let pages = PageSet::list(&options.pages, Arc::new(rasterizers))?;
     std::fs::create_dir_all(&options.output)
@@ -677,9 +733,9 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
     let measurements = search
         .as_ref()
         .map(|side| side.adapter.engine().provider_measurements());
-    let window = measure_window(&pages, options.repetitions, || {
-        let (engine, load_ms, load_warnings) =
-            load_engine(&cache, options.backend, measurements.as_ref())?;
+    let text_dir = options.text_dir.as_deref();
+    let window = measure_window(&pages, options.repetitions, text_dir, || {
+        let (engine, load_ms, load_warnings) = load(&cache, measurements.as_ref())?;
         Ok((engine, (load_ms, load_warnings)))
     })?;
     let Window {
@@ -1050,7 +1106,7 @@ mod tests {
         let pages = application_pages(dir.path()).expect("pages");
         let reads = Arc::new(AtomicUsize::new(0));
         let engine = fake_ocr::counted("fake", "r1", Arc::clone(&reads));
-        let passes = measure_pages(engine.as_ref(), &pages, 1).expect("measured");
+        let passes = measure_pages(engine.as_ref(), &pages, 1, None).expect("measured");
         assert_eq!(passes.labels, ["image-1"]);
         assert!(passes.skipped.is_empty(), "{:?}", passes.skipped);
         assert_eq!(passes.with_text, 1);
@@ -1072,7 +1128,7 @@ mod tests {
         write_tiff(&dir.path().join("a.tif"), 3);
         let pages = application_pages(dir.path()).expect("pages");
         let engine = fake_ocr::reading("fake", "r1");
-        let passes = measure_pages(engine.as_ref(), &pages, 1).expect("measured");
+        let passes = measure_pages(engine.as_ref(), &pages, 1, None).expect("measured");
         assert_eq!(
             passes.labels,
             ["image-1/page-1", "image-1/page-2", "image-1/page-3"]
@@ -1142,7 +1198,7 @@ mod tests {
         };
         let listed = PageSet::list(dir.path(), Arc::new(rasterizers)).expect("pages");
         let pages = PageSet { live, ..listed };
-        let window = measure_window(&pages, 2, || {
+        let window = measure_window(&pages, 2, None, || {
             assert!(renders.lock().expect("lock").is_empty(), "decoded before");
             Ok((fake_ocr::counted("fake", "r1", Arc::clone(&reads)), ()))
         })
@@ -1183,7 +1239,7 @@ mod tests {
         std::fs::write(dir.path().join("hidden.png"), b"not a png").expect("write");
         let pages = application_pages(dir.path()).expect("one picture to try");
         let engine = fake_ocr::reading("fake", "r1");
-        let error = measure_pages(engine.as_ref(), &pages, 3)
+        let error = measure_pages(engine.as_ref(), &pages, 3, None)
             .err()
             .expect("nothing to measure");
         assert_eq!(
@@ -1191,6 +1247,116 @@ mod tests {
             "--pages holds no decodable page: \
              pdf-1 skipped: SEEKY_PDFIUM_DLL is not set; image-1 skipped: Render"
         );
+    }
+
+    /// A run of the harness over `pages` with the stand-in engine.
+    fn run_stand_in(pages: &Path, output: &Path, text_dir: Option<&Path>) -> Result<Value> {
+        let options = OcrOptions {
+            pages: pages.to_path_buf(),
+            output: output.to_path_buf(),
+            text_dir: text_dir.map(Path::to_path_buf),
+            repetitions: 2,
+            no_text: 0,
+            seed: "seed".into(),
+            backend: OcrBackend::Cpu,
+        };
+        run_with(&options, None, |_, _| {
+            Ok((fake_ocr::reading("fake", "r1"), 0.0, Vec::new()))
+        })
+    }
+
+    /// The names of the files of a folder, in order.
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .expect("folder")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn text_of_a_page_is_written_only_when_asked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pages = dir.path().join("pages");
+        std::fs::create_dir(&pages).expect("pages");
+        write_large_picture(&pages.join("a.bmp"), 40, 40);
+        let (quiet, loud) = (dir.path().join("quiet"), dir.path().join("loud"));
+        let text = dir.path().join("text");
+
+        let result = run_stand_in(&pages, &quiet, None).expect("run");
+        assert_eq!(names(&quiet), ["results.json"]);
+        assert_eq!(names(dir.path()), ["pages", "quiet"]);
+        assert!(!result.to_string().contains("Fatura"));
+
+        let result = run_stand_in(&pages, &loud, Some(&text)).expect("run");
+        assert_eq!(names(&text), ["image-1.txt"]);
+        let written = std::fs::read_to_string(text.join("image-1.txt")).expect("text");
+        assert_eq!(
+            written,
+            "Fatura de energia eletrica com vencimento em dezembro"
+        );
+        assert_eq!(names(&loud), ["results.json"]);
+        let report = std::fs::read_to_string(loud.join("results.json")).expect("report");
+        assert!(!report.contains("Fatura"));
+        assert!(!result.to_string().contains("Fatura"));
+    }
+
+    #[test]
+    fn text_files_carry_no_file_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pages = dir.path().join("pages");
+        std::fs::create_dir(&pages).expect("pages");
+        write_large_picture(&pages.join("private-letter.bmp"), 40, 40);
+        write_tiff(&pages.join("secret-invoice.tif"), 2);
+        let text = dir.path().join("text");
+        run_stand_in(&pages, &dir.path().join("out"), Some(&text)).expect("run");
+        assert_eq!(
+            names(&text),
+            ["image-1.txt", "image-2-page-1.txt", "image-2-page-2.txt"]
+        );
+        // A page without text gives an empty file.
+        write_page_text(&text, "pdf-2/page-1", "").expect("written");
+        let empty = std::fs::read(text.join("pdf-2-page-1.txt")).expect("file");
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn a_text_folder_in_a_repository_or_with_files_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repository = dir.path().join("repository");
+        std::fs::create_dir_all(repository.join(".git")).expect("repository");
+        let used = dir.path().join("used");
+        std::fs::create_dir(&used).expect("used");
+        std::fs::write(used.join("image-1.txt"), "earlier").expect("write");
+        let pages = dir.path().join("pages");
+        std::fs::create_dir(&pages).expect("pages");
+        write_large_picture(&pages.join("a.bmp"), 40, 40);
+
+        for folder in [repository.join("text"), used] {
+            let options = OcrOptions {
+                pages: pages.clone(),
+                output: dir.path().join("out"),
+                text_dir: Some(folder),
+                repetitions: 1,
+                no_text: 0,
+                seed: "seed".into(),
+                backend: OcrBackend::Cpu,
+            };
+            // Refused before the engine is loaded.
+            let failure = run_with(&options, None, |_, _| panic!("loaded")).expect_err("refused");
+            assert_eq!(failure.code, 2);
+            assert!(failure.message.contains("--text-dir"));
+            assert!(!failure.message.contains(&dir.path().display().to_string()));
+        }
+        assert!(!dir.path().join("out").exists());
+        assert!(!repository.join("text").exists());
     }
 
     #[test]
