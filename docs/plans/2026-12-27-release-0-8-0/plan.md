@@ -11,11 +11,12 @@
 
 ## Current state
 
-- **Next:** S1.2, the test of the maintainer, with a build of `3a5d89ff` or later; the tag waits for it.
+- **Next:** S1.2, the test of the maintainer, with a build of `e03f4b00` or later; the tag waits for it.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test golden`
-- **Notes for the next agent:** 0.8.0 has everything that `main` has (D1). The build of `b48087af`, which waited for the
-  test before, is out of date. Tag what was tested; code that reaches `main` later needs the word of the maintainer
+- **Notes for the next agent:** 0.8.0 has everything that `main` has (D1). The builds of `b48087af` and
+  `3a5d89ff` are out of date: the second does not have the search in the history. Tag what was tested; code that reaches
+  `main` later needs the word of the maintainer
 
 ## Context and goal
 
@@ -101,3 +102,5 @@ None.
   14 RTF files only, which this version reads again on purpose. The data files (`json`, `jsonl`) lost their vectors as
   ADR-0116 says, and every other passage has one. All 30 test words found their file before and after, and 33 of 33 after
   three new scans, which the new model read. The log has no warning and no error. Not tried: a large index, and Linux.
+- 2026-12-28 — llm:claude-opus-5-6 — `main` got the search in the history (`2026-12-28-history-search`), so S1.2 needs a new build. The
+  value `usual_cosine_range` of the text model is left out ([report](../../benchmarks/results/2026-12-28-usual-meaning-range/report.md)).
