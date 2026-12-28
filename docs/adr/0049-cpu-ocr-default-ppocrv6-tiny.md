@@ -1,6 +1,8 @@
 # ADR-0049 — CPU OCR default: PP-OCRv6 tiny, on by default (provisional)
 
-- **Status:** Accepted (maintainer decision, 2026-11-30)
+- **Status:** Accepted (maintainer decision, 2026-11-30); superseded in part by
+  [ADR-0130](0130-cpu-ocr-default-sumoocr-tiny.md) (decisions 1 and 4) and
+  [ADR-0131](0131-an-ocr-pack-in-use-is-replaced-by-itself.md) (decision 2)
 - **Date:** 2026-11-30
 - **Amends:** [ADR-0037](0037-d2-default-download-350-mb.md) decision 2 (the
   CPU OCR pack is no longer an opt-in pack; D2 itself is unchanged)

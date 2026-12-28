@@ -13,7 +13,7 @@
 ## 1. The answer
 
 **Search gets better with the new model on scans, and stays the same everywhere else.** On the desk corpus nDCG@10 rises by 2.3 points [+1.4, +3.3] over all
-988 questions, and by 19.9 points [+9.5, +30.8] on the 52 questions about a scanned page. No group loses more than 2.0 points. On clearly printed pages the place of the right page
+988 questions, and by 19.9 points [+9.5, +30.8] on the 52 questions about a scanned page. No group loses more than 2.0 points. On the pages of printed books the place of the right page
 is the same for all 240 questions: both models read them well enough.
 
 ## 2. Setup
@@ -78,7 +78,7 @@ One run was rejected, because the card was still cooling down.
 | Default mode, processor | PP-OCRv6 tiny | 2.09 | 27 W | 2 W | 13.6 (13.3 to 13.7) |
 | | SumoOCR tiny | **2.78** (+33 %) | 26 W | 1 W | **9.7** (8.4 to 10.1), −29 % |
 | Full speed, processor | PP-OCRv6 tiny | 2.99 | 82 W | 1 W | 28.1 (27.6 to 29.1) |
-| | SumoOCR tiny | **3.90** (+30 %) | 82 W | 1 W | **21.3** (21.0 to 21.4), −24 % |
+| | SumoOCR tiny | **3.90** (+31 %) | 82 W | 1 W | **21.3** (21.0 to 21.4), −24 % |
 | Full speed, card | PP-OCRv6 tiny | 3.61 | 21 W | 76 W | 27.1 (26.6 to 27.2) |
 | | SumoOCR tiny | **5.34** (+48 %) | 20 W | 80 W | **18.6** (18.3 to 18.7), −31 % |
 
@@ -92,6 +92,7 @@ Time of a page and memory, median of 3 runs over the same 30 pages, with all thr
 | SumoOCR tiny | card | 185 ms | 254 ms | 536 MB | 0 of 60 |
 
 **O1 to O4 hold** on this computer (T2; their tier is T1, which was not measured): the pack has 4.3 MB (O3, at most 150 MB), and the new model adds no word on the 40 clean pages (O4a, at most 0.5 %; the old one 0.01 %).
+O2 has no sample after the idle unload, and 60 empty pages cannot resolve the 1 % of O4b.
 
 ### The text of a line no longer depends on its batch (S3.5)
 
@@ -144,5 +145,5 @@ python tools/seeky-bench/scripts/modes.py --bench <seeky-bench> --cases <the cas
 ```
 
 The comparisons as the tool wrote them: [`compare-desk.json`](compare-desk.json), [`compare-print.json`](compare-print.json), [`scores.json`](scores.json). Every run of the energy: [`energy.json`](energy.json); time and memory:
-[`time-memory.json`](time-memory.json). The questions and the answers of both sets are not
+[`time-memory.json`](time-memory.json); quality before and after S3.5, with O4a: [`quality-batches.json`](quality-batches.json). The questions and the answers of both sets are not
 published, only their numbers.
