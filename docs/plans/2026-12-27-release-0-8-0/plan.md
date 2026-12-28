@@ -3,7 +3,7 @@
 - **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-27
-- **Updated:** 2026-12-27
+- **Updated:** 2026-12-28
 - **Branch:** plan/2026-12-27-release-0-8-0
 - **Records:** none; implements [SPEC-0015](../../specs/SPEC-0015-release-packaging-and-signing.md),
   [ADR-0120](../../adr/0120-a-release-is-checked-by-its-workflow.md), and
@@ -11,17 +11,20 @@
 
 ## Current state
 
-- **Next:** S1.2, the test of the maintainer; the tag waits for it.
+- **Next:** S1.6, the update from 0.7.9 in the real app; then S1.2, the test of the maintainer. The tag waits for it.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test golden`
-- **Notes for the next agent:** the maintainer tests a build of `b48087af`. Tag what was tested; code that
-  reaches `main` later needs their word or waits for the next version
+- **Notes for the next agent:** 0.8.0 has everything that `main` has (D1). The build of `b48087af`, which waited for the
+  test before, is out of date. Tag what was tested; code that reaches `main` later needs the word of the maintainer
 
 ## Context and goal
 
 Since 0.7.9 `main` has the new search (`2026-12-25-search-ranking`), the rebuild of a damaged index
 (`2026-12-26-rebuild-damaged-index`), the CPU or GPU badge (`2026-12-27-cpu-or-gpu-badge`), one
-release tool (`2026-12-26-one-release-tool`), and builds without link-time optimization.
+release tool (`2026-12-26-one-release-tool`), and builds without link-time optimization. Since D1 it also has the two
+speeds of indexing (`2026-12-27-economical-and-full-speed-modes`), the time limit for a scanned page
+(`2026-12-27-ocr-page-time-limit`), and the new OCR model with the update that installs it
+(`2026-12-27-sumoocr-default`), whose files are public on `assets-stable-2026.12.28.1`.
 
 **Goal:** publish 0.8.0 from `main` with the five installers for Windows and Linux, `SHA256SUMS.txt`,
 `release.json`, and a landing page that points at it.
@@ -45,6 +48,9 @@ tag first and repairs later, because a published version is never replaced (SPEC
 
 - [x] S1.1 Bump the version, date the changelog section, update the README and the user docs; try the
   Release workflow on the branch without publishing
+- [x] S1.5 (before S1.2) Everything that `main` got since then goes into 0.8.0 (D1): the changelog, and this plan
+- [ ] S1.6 (before S1.2) The Release workflow is tried again on this branch without publishing, and a real index of 0.7.9 is
+  updated to this version in the app, apart from the installed one: the schema, what is read again, and the new OCR pack
 - [ ] S1.2 The maintainer tries a build of this version
 - [ ] S1.3 Merge, push `v0.8.0` at a green commit of `main`, and follow the workflow to the end
 - [ ] S1.4 Check the five installers, `SHA256SUMS.txt`, `release.json`, and the live site
@@ -72,7 +78,12 @@ None.
 
 ## Decisions
 
-None.
+### D1 — 0.8.0 has everything (2026-12-28)
+
+- By: maintainer (bgeneto)
+- The question was whether the two speeds of indexing and the new OCR model wait for the next version, because the build
+  under test was older. The maintainer: this version has to have everything new that was made. So the changelog of
+  Unreleased moves to 0.8.0, and the test of the maintainer starts again with a new build.
 
 ## Log
 
@@ -82,3 +93,4 @@ None.
   test of the release tool refused every release commit, because Unreleased is empty then; repaired. The
   rebuild of a damaged index was tried with the release build of the engine on a damaged copy of a
   synthetic index: found in 4 ms, rebuilt in 24 ms, its folder kept.
+- 2026-12-28 — llm:claude-opus-5-6 — S1.5 done on the word of the maintainer (D1). No branch has work that `main` does not have.
