@@ -1,0 +1,104 @@
+{
+ "note": "the mixed folder of runs.json has 1,576 files and 35,215 passages with a vector",
+ "corpus": "sdc-s",
+ "files_embedded": 8950,
+ "passages": 9397,
+ "runs": [
+  {
+   "program": "before",
+   "mode": "full",
+   "round": 1,
+   "exit": 0,
+   "wall_s": 110.7,
+   "peak_working_set_mb": 1651,
+   "peak_private_mb": 2344,
+   "seconds": 108.1903418,
+   "units": 8950,
+   "units_per_second": 82.72457458859789,
+   "busy_cores": 5.951030279488405,
+   "failed_jobs": 0,
+   "system_busy": {
+    "before": {
+     "performance": 2.326977102195487,
+     "efficient": 0.40604969568511856
+    },
+    "during": {
+     "performance": 3.0188404026282507,
+     "efficient": 3.4635138753207997
+    }
+   }
+  },
+  {
+   "program": "now",
+   "mode": "full",
+   "round": 1,
+   "exit": 0,
+   "wall_s": 62.4,
+   "peak_working_set_mb": 1623,
+   "peak_private_mb": 1891,
+   "seconds": 59.9627827,
+   "units": 8950,
+   "units_per_second": 149.25925043835565,
+   "busy_cores": 12.57836888213662,
+   "failed_jobs": 0,
+   "system_busy": {
+    "before": {
+     "performance": 2.4206770069492607,
+     "efficient": 0.249876336201214
+    },
+    "during": {
+     "performance": 5.093002880268263,
+     "efficient": 7.979949869804825
+    }
+   }
+  },
+  {
+   "program": "before",
+   "mode": "default",
+   "round": 1,
+   "exit": 0,
+   "wall_s": 109.3,
+   "peak_working_set_mb": 1612,
+   "peak_private_mb": 2339,
+   "seconds": 106.8618586,
+   "units": 8950,
+   "units_per_second": 83.75298836511159,
+   "busy_cores": 4.5846292252304135,
+   "failed_jobs": 0,
+   "system_busy": {
+    "before": {
+     "performance": 2.170791557933435,
+     "efficient": 0.04685161635827558
+    },
+    "during": {
+     "performance": 3.51402857782599,
+     "efficient": 1.5137826266480452
+    }
+   }
+  },
+  {
+   "program": "now",
+   "mode": "default",
+   "round": 1,
+   "exit": 0,
+   "wall_s": 165.4,
+   "peak_working_set_mb": 1687,
+   "peak_private_mb": 2440,
+   "seconds": 163.0171239,
+   "units": 8950,
+   "units_per_second": 54.90220773058308,
+   "busy_cores": 3.625386007684313,
+   "failed_jobs": 0,
+   "system_busy": {
+    "before": {
+     "performance": 2.389708307893092,
+     "efficient": 0.046857025644962594
+    },
+    "during": {
+     "performance": 0.3034573842091936,
+     "efficient": 3.679253048090367
+    }
+   }
+  }
+ ]
+}

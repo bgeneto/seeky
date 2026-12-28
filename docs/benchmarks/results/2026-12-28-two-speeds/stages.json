@@ -1,0 +1,1432 @@
+[
+ {
+  "case": "mixed-cpu-full",
+  "seconds": 334.1698502,
+  "units": 1576,
+  "provider": "cpu",
+  "ocr_provider": "cpu",
+  "busy_cores": 12.566447863224976,
+  "stages": [
+   {
+    "thread": "main",
+    "span": "store.read",
+    "count": 15658,
+    "ms": 5327.9169
+   },
+   {
+    "thread": "main",
+    "span": "index.scan",
+    "count": 1,
+    "ms": 2.8254
+   },
+   {
+    "thread": "main",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 0.00019999999999999998
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.rest",
+    "count": 1973,
+    "ms": 311770.2682
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.extract",
+    "count": 1729,
+    "ms": 10626.115600000001
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.commit",
+    "count": 1729,
+    "ms": 9633.059299999999
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.job",
+    "count": 1729,
+    "ms": 715.1553
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "store.read",
+    "count": 7817,
+    "ms": 486.5342
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 370.2049
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.claim",
+    "count": 3687,
+    "ms": 278.6183
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.chunk",
+    "count": 1533,
+    "ms": 182.4104
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.extract",
+    "count": 1729,
+    "ms": 107.4518
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.run",
+    "count": 2106,
+    "ms": 271656.32779999997
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.ocr.page",
+    "count": 196,
+    "ms": 35688.9669
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.commit.wait",
+    "count": 1727,
+    "ms": 10412.0863
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.tokenize",
+    "count": 1727,
+    "ms": 8682.9862
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.draw",
+    "count": 196,
+    "ms": 3664.2917
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.job",
+    "count": 570,
+    "ms": 1438.8291
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.companions",
+    "count": 418,
+    "ms": 923.9922
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.prepare",
+    "count": 570,
+    "ms": 330.4142
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.commit",
+    "count": 196,
+    "ms": 319.3316
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "store.read",
+    "count": 5287,
+    "ms": 297.5385
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.embed.passages",
+    "count": 1727,
+    "ms": 251.6031
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.claim",
+    "count": 574,
+    "ms": 217.4077
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 212.2649
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.rest",
+    "count": 17,
+    "ms": 62.0098
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.commit",
+    "count": 1727,
+    "ms": 11.768
+   },
+   {
+    "thread": "seeky-store-writer",
+    "span": "store.write_batch",
+    "count": 4013,
+    "ms": 22272.7487
+   }
+  ]
+ },
+ {
+  "case": "mixed-webgpu-full",
+  "seconds": 169.1983652,
+  "units": 1576,
+  "provider": "cpu+webgpu",
+  "ocr_provider": "webgpu",
+  "busy_cores": 0.5079127088398133,
+  "stages": [
+   {
+    "thread": "main",
+    "span": "store.read",
+    "count": 7400,
+    "ms": 2297.7652000000003
+   },
+   {
+    "thread": "main",
+    "span": "index.scan",
+    "count": 1,
+    "ms": 3.2893000000000003
+   },
+   {
+    "thread": "main",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 9.999999999999999e-05
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.rest",
+    "count": 732,
+    "ms": 153510.3062
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.extract",
+    "count": 1729,
+    "ms": 7965.9114
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.commit",
+    "count": 1729,
+    "ms": 6580.698200000001
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.job",
+    "count": 1729,
+    "ms": 374.3227
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 228.0328
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "store.read",
+    "count": 4088,
+    "ms": 223.8566
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.chunk",
+    "count": 1533,
+    "ms": 128.9298
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.claim",
+    "count": 2444,
+    "ms": 109.6883
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.extract",
+    "count": 1729,
+    "ms": 76.571
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.run",
+    "count": 657,
+    "ms": 126596.9553
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.ocr.page",
+    "count": 196,
+    "ms": 23146.3067
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.tokenize",
+    "count": 431,
+    "ms": 7325.5095
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.commit.wait",
+    "count": 431,
+    "ms": 3652.0886
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.draw",
+    "count": 196,
+    "ms": 3554.7345
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.job",
+    "count": 334,
+    "ms": 1681.2594000000001
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.model.load",
+    "count": 1,
+    "ms": 1069.0571
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.companions",
+    "count": 182,
+    "ms": 908.0605
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.commit",
+    "count": 196,
+    "ms": 464.5177
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.prepare",
+    "count": 334,
+    "ms": 260.2183
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 164.8409
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "store.read",
+    "count": 3874,
+    "ms": 121.22760000000001
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.claim",
+    "count": 338,
+    "ms": 107.71849999999999
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.embed.passages",
+    "count": 431,
+    "ms": 76.1574
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.rest",
+    "count": 18,
+    "ms": 66.9633
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.commit",
+    "count": 431,
+    "ms": 2.7017
+   },
+   {
+    "thread": "seeky-store-writer",
+    "span": "store.write_batch",
+    "count": 2718,
+    "ms": 12461.153100000001
+   }
+  ]
+ },
+ {
+  "case": "scans-cpu-default",
+  "seconds": 97.6722607,
+  "units": 12,
+  "provider": "cpu",
+  "ocr_provider": "cpu",
+  "busy_cores": 2.6635709886870673,
+  "stages": [
+   {
+    "thread": "main",
+    "span": "store.read",
+    "count": 4731,
+    "ms": 420.5455
+   },
+   {
+    "thread": "main",
+    "span": "index.scan",
+    "count": 1,
+    "ms": 0.9571000000000001
+   },
+   {
+    "thread": "main",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 9.999999999999999e-05
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.rest",
+    "count": 128,
+    "ms": 97584.56409999999
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.extract",
+    "count": 12,
+    "ms": 43.817099999999996
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 12.6803
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "store.read",
+    "count": 405,
+    "ms": 10.940399999999999
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.claim",
+    "count": 138,
+    "ms": 10.717600000000001
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.commit",
+    "count": 12,
+    "ms": 6.9418
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.job",
+    "count": 12,
+    "ms": 2.5301
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.extract",
+    "count": 12,
+    "ms": 0.0314
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.ocr.page",
+    "count": 120,
+    "ms": 87603.7651
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.run",
+    "count": 24,
+    "ms": 4334.4214
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.draw",
+    "count": 120,
+    "ms": 4191.7544
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.job",
+    "count": 12,
+    "ms": 1098.6613
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.embed.passages",
+    "count": 24,
+    "ms": 120.90140000000001
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.commit.wait",
+    "count": 24,
+    "ms": 99.85969999999999
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.tokenize",
+    "count": 24,
+    "ms": 96.05199999999999
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.rest",
+    "count": 8,
+    "ms": 58.921099999999996
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.commit",
+    "count": 12,
+    "ms": 35.1811
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "store.read",
+    "count": 152,
+    "ms": 10.735700000000001
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 8.3186
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.prepare",
+    "count": 12,
+    "ms": 5.952
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.claim",
+    "count": 19,
+    "ms": 3.9971
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.companions",
+    "count": 12,
+    "ms": 3.508
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.commit",
+    "count": 24,
+    "ms": 0.1939
+   },
+   {
+    "thread": "seeky-store-writer",
+    "span": "store.write_batch",
+    "count": 62,
+    "ms": 218.1949
+   }
+  ]
+ },
+ {
+  "case": "scans-cpu-full",
+  "seconds": 56.4157749,
+  "units": 12,
+  "provider": "cpu",
+  "ocr_provider": "cpu",
+  "busy_cores": 6.083174442047769,
+  "stages": [
+   {
+    "thread": "main",
+    "span": "store.read",
+    "count": 2720,
+    "ms": 348.7348
+   },
+   {
+    "thread": "main",
+    "span": "index.scan",
+    "count": 1,
+    "ms": 0.8316
+   },
+   {
+    "thread": "main",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 0.00039999999999999996
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.rest",
+    "count": 90,
+    "ms": 56329.5879
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.extract",
+    "count": 12,
+    "ms": 44.0747
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "store.read",
+    "count": 289,
+    "ms": 12.392
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 11.1589
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.claim",
+    "count": 100,
+    "ms": 8.532
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.commit",
+    "count": 12,
+    "ms": 7.3501
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.job",
+    "count": 12,
+    "ms": 2.4993
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.extract",
+    "count": 12,
+    "ms": 0.0474
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.wait",
+    "count": 108,
+    "ms": 44281.2519
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.ocr.page",
+    "count": 12,
+    "ms": 5228.594099999999
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.draw",
+    "count": 120,
+    "ms": 4818.0701
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.run",
+    "count": 24,
+    "ms": 1429.3532
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.job",
+    "count": 12,
+    "ms": 168.0206
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.embed.passages",
+    "count": 24,
+    "ms": 148.8039
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.commit.wait",
+    "count": 24,
+    "ms": 86.5327
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.tokenize",
+    "count": 24,
+    "ms": 76.6421
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 59.905100000000004
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.rest",
+    "count": 8,
+    "ms": 57.2115
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.commit",
+    "count": 12,
+    "ms": 36.1306
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "store.read",
+    "count": 151,
+    "ms": 12.6609
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.prepare",
+    "count": 12,
+    "ms": 5.2909999999999995
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.claim",
+    "count": 19,
+    "ms": 3.8737
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.companions",
+    "count": 12,
+    "ms": 3.1321
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.commit",
+    "count": 24,
+    "ms": 0.16870000000000002
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 9.999999999999999e-05
+   },
+   {
+    "thread": "seeky-ocr-read",
+    "span": "infer.ocr.page",
+    "count": 108,
+    "ms": 47773.2255
+   },
+   {
+    "thread": "seeky-ocr-read",
+    "span": "index.job",
+    "count": 108,
+    "ms": 853.9593
+   },
+   {
+    "thread": "seeky-store-writer",
+    "span": "store.write_batch",
+    "count": 62,
+    "ms": 200.6729
+   }
+  ]
+ },
+ {
+  "case": "scans-webgpu-full",
+  "seconds": 53.949018,
+  "units": 12,
+  "provider": "cpu+webgpu",
+  "ocr_provider": "webgpu",
+  "busy_cores": 0.8543992404087875,
+  "stages": [
+   {
+    "thread": "main",
+    "span": "store.read",
+    "count": 2608,
+    "ms": 125.11910000000002
+   },
+   {
+    "thread": "main",
+    "span": "index.scan",
+    "count": 1,
+    "ms": 1.4151
+   },
+   {
+    "thread": "main",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 0.00019999999999999998
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.rest",
+    "count": 78,
+    "ms": 53876.7441
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.extract",
+    "count": 12,
+    "ms": 40.1509
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 9.455
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.commit",
+    "count": 12,
+    "ms": 8.9893
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "store.read",
+    "count": 253,
+    "ms": 5.8059
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.claim",
+    "count": 88,
+    "ms": 5.6879
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.job",
+    "count": 12,
+    "ms": 2.0778
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.extract",
+    "count": 12,
+    "ms": 0.0392
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.wait",
+    "count": 108,
+    "ms": 41577.415100000006
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.ocr.page",
+    "count": 12,
+    "ms": 4978.8059
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.draw",
+    "count": 120,
+    "ms": 4695.8491
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.model.load",
+    "count": 1,
+    "ms": 1001.2087999999999
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.run",
+    "count": 12,
+    "ms": 901.2509
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.job",
+    "count": 12,
+    "ms": 608.7512
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.tokenize",
+    "count": 12,
+    "ms": 71.8632
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.ocr.commit",
+    "count": 12,
+    "ms": 32.050799999999995
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.prepare",
+    "count": 12,
+    "ms": 26.619
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 16.2961
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.rest",
+    "count": 7,
+    "ms": 13.5815
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "store.read",
+    "count": 151,
+    "ms": 11.2318
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.commit.wait",
+    "count": 12,
+    "ms": 6.2849
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.claim",
+    "count": 18,
+    "ms": 4.1478
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.companions",
+    "count": 12,
+    "ms": 2.4612000000000003
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.embed.passages",
+    "count": 12,
+    "ms": 1.0574
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.commit",
+    "count": 12,
+    "ms": 0.07540000000000001
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 0.0
+   },
+   {
+    "thread": "seeky-ocr-read",
+    "span": "infer.ocr.page",
+    "count": 108,
+    "ms": 45005.7436
+   },
+   {
+    "thread": "seeky-ocr-read",
+    "span": "index.job",
+    "count": 108,
+    "ms": 800.6776
+   },
+   {
+    "thread": "seeky-store-writer",
+    "span": "store.write_batch",
+    "count": 50,
+    "ms": 124.1147
+   }
+  ]
+ },
+ {
+  "case": "text-cpu-default",
+  "seconds": 15.0028374,
+  "units": 901,
+  "provider": "cpu",
+  "ocr_provider": null,
+  "busy_cores": 3.6357122686672585,
+  "stages": [
+   {
+    "thread": "main",
+    "span": "store.read",
+    "count": 734,
+    "ms": 104.1034
+   },
+   {
+    "thread": "main",
+    "span": "index.scan",
+    "count": 1,
+    "ms": 2.2883999999999998
+   },
+   {
+    "thread": "main",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 9.999999999999999e-05
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.rest",
+    "count": 40,
+    "ms": 13493.1794
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.commit",
+    "count": 901,
+    "ms": 772.8578
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.extract",
+    "count": 901,
+    "ms": 343.5629
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.job",
+    "count": 901,
+    "ms": 304.5873
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "store.read",
+    "count": 1007,
+    "ms": 52.587799999999994
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 13.7569
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.extract",
+    "count": 901,
+    "ms": 11.848700000000001
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.claim",
+    "count": 932,
+    "ms": 7.1471
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.chunk",
+    "count": 901,
+    "ms": 3.2767999999999997
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.run",
+    "count": 50,
+    "ms": 14564.6298
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.embed.passages",
+    "count": 31,
+    "ms": 127.8763
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.tokenize",
+    "count": 31,
+    "ms": 105.4152
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.companions",
+    "count": 31,
+    "ms": 63.03
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.rest",
+    "count": 13,
+    "ms": 49.1565
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "store.read",
+    "count": 1100,
+    "ms": 29.6799
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.claim",
+    "count": 36,
+    "ms": 26.9722
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 19.488599999999998
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.prepare",
+    "count": 31,
+    "ms": 9.1471
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.commit.wait",
+    "count": 31,
+    "ms": 4.1143
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.job",
+    "count": 31,
+    "ms": 3.0580999999999996
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.commit",
+    "count": 31,
+    "ms": 0.2367
+   },
+   {
+    "thread": "seeky-store-writer",
+    "span": "store.write_batch",
+    "count": 941,
+    "ms": 932.5625
+   }
+  ]
+ },
+ {
+  "case": "text-cpu-full",
+  "seconds": 5.0854773,
+  "units": 901,
+  "provider": "cpu",
+  "ocr_provider": null,
+  "busy_cores": 13.398938974715314,
+  "stages": [
+   {
+    "thread": "main",
+    "span": "store.read",
+    "count": 243,
+    "ms": 165.2476
+   },
+   {
+    "thread": "main",
+    "span": "index.scan",
+    "count": 1,
+    "ms": 2.0596
+   },
+   {
+    "thread": "main",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 0.0003
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.rest",
+    "count": 28,
+    "ms": 2503.2285
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.commit",
+    "count": 901,
+    "ms": 1309.5226
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.extract",
+    "count": 901,
+    "ms": 761.9408
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.job",
+    "count": 901,
+    "ms": 378.1448
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "store.read",
+    "count": 970,
+    "ms": 81.9202
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 23.0083
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.extract",
+    "count": 901,
+    "ms": 17.3205
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.claim",
+    "count": 920,
+    "ms": 6.2473
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.chunk",
+    "count": 901,
+    "ms": 4.0479
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.run",
+    "count": 50,
+    "ms": 4686.5876
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.embed.passages",
+    "count": 31,
+    "ms": 155.17919999999998
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.tokenize",
+    "count": 31,
+    "ms": 79.69279999999999
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.companions",
+    "count": 31,
+    "ms": 50.048
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.rest",
+    "count": 11,
+    "ms": 37.267500000000005
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 28.2712
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.claim",
+    "count": 35,
+    "ms": 20.5941
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "store.read",
+    "count": 1096,
+    "ms": 12.6695
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.prepare",
+    "count": 31,
+    "ms": 8.757
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.commit.wait",
+    "count": 31,
+    "ms": 3.6476
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.job",
+    "count": 31,
+    "ms": 2.5183
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.commit",
+    "count": 31,
+    "ms": 0.14809999999999998
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 0.0
+   },
+   {
+    "thread": "seeky-store-writer",
+    "span": "store.write_batch",
+    "count": 941,
+    "ms": 1377.0012
+   }
+  ]
+ },
+ {
+  "case": "text-webgpu-full",
+  "seconds": 3.3686809,
+  "units": 901,
+  "provider": "cpu+webgpu",
+  "ocr_provider": null,
+  "busy_cores": 1.5584735259430478,
+  "stages": [
+   {
+    "thread": "main",
+    "span": "store.read",
+    "count": 158,
+    "ms": 72.5642
+   },
+   {
+    "thread": "main",
+    "span": "index.scan",
+    "count": 1,
+    "ms": 2.1762
+   },
+   {
+    "thread": "main",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 0.00039999999999999996
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.rest",
+    "count": 20,
+    "ms": 1983.6528
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.commit",
+    "count": 901,
+    "ms": 750.1995999999999
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.extract",
+    "count": 901,
+    "ms": 360.86289999999997
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.job",
+    "count": 901,
+    "ms": 204.8506
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "store.read",
+    "count": 949,
+    "ms": 39.6479
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.fast.extract",
+    "count": 901,
+    "ms": 11.2065
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 10.7119
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.claim",
+    "count": 912,
+    "ms": 4.731800000000001
+   },
+   {
+    "thread": "seeky-index-fast",
+    "span": "index.chunk",
+    "count": 901,
+    "ms": 2.7832
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.run",
+    "count": 14,
+    "ms": 2034.2058
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.model.load",
+    "count": 1,
+    "ms": 1098.7386
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.indexing.tokenize",
+    "count": 8,
+    "ms": 69.4454
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.companions",
+    "count": 8,
+    "ms": 62.780699999999996
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.rest",
+    "count": 13,
+    "ms": 43.053599999999996
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.prepare",
+    "count": 8,
+    "ms": 24.8521
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.lane",
+    "count": 1,
+    "ms": 15.5844
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.claim",
+    "count": 13,
+    "ms": 8.3
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "store.read",
+    "count": 965,
+    "ms": 4.5055
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.commit.wait",
+    "count": 8,
+    "ms": 4.222499999999999
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "infer.embed.passages",
+    "count": 8,
+    "ms": 2.1208
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.job",
+    "count": 8,
+    "ms": 0.7775
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.semantic.commit",
+    "count": 8,
+    "ms": 0.0602
+   },
+   {
+    "thread": "seeky-index-semantic",
+    "span": "index.governor",
+    "count": 1,
+    "ms": 9.999999999999999e-05
+   },
+   {
+    "thread": "seeky-store-writer",
+    "span": "store.write_batch",
+    "count": 918,
+    "ms": 845.7986
+   }
+  ]
+ }
+]

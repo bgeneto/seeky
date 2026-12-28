@@ -65,3 +65,6 @@ How many threads each speed mode of indexing gets, on which cores, and what that
 
 What the economical default saves in the whole engine, and what it costs in time, is in
 [`2026-12-27-economical-default/`](2026-12-27-economical-default/report.md).
+
+What both speeds of indexing do at the end of that plan, in time, power, energy, and for a search meanwhile, is in
+[`2026-12-28-two-speeds/`](2026-12-28-two-speeds/report.md).
