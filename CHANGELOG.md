@@ -19,6 +19,8 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-31
+
 ### Fixed
 
 - Text copied from the preview is the text of the file. Before, a copy also held hidden words after each highlighted match, such as "Exact match", and the notes "Earlier in the document" and "Continues below".
