@@ -1,7 +1,7 @@
 # Release 0.8.1
 
-- **Status:** in progress
-- **Owner:** llm:claude-opus-5-6
+- **Status:** done
+- **Owner:** unassigned
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-31
 - **Updated:** 2026-12-31
 - **Branch:** `main` (a small, single-owner plan; the maintainer asked for the version and the tag in this session, 2026-12-31)
@@ -10,9 +10,9 @@
 
 ## Current state
 
-- **Next:** S1.2: push `v0.8.1` at the commit of S1.1, when CI and the smoke gate are green there, and follow the Release workflow to the end
+- **Next:** nothing. 0.8.1 is public
 - **Work in progress:** none
-- **Verify before continuing:** `gh run list --branch main --limit 4`
+- **Verify before continuing:** `gh release view v0.8.1`
 - **Notes for the next agent:** the site changes by itself after the release (`site-release.yml`); do not edit `site/index.html` by hand
 
 ## Context and goal
@@ -39,8 +39,8 @@ since 0.8.0, and nothing is public until every check of it passes.
 ### Wave 1 — Publish 0.8.1
 
 - [x] S1.1 Bump the version, date the changelog section, update the README and the user docs
-- [ ] S1.2 Push `v0.8.1` at a green commit of `main`, and follow the workflow to the end
-- [ ] S1.3 Check the five installers, `SHA256SUMS.txt`, `release.json`, and the live site
+- [x] S1.2 Push `v0.8.1` at a green commit of `main`, and follow the workflow to the end
+- [x] S1.3 Check the five installers, `SHA256SUMS.txt`, `release.json`, and the live site
 
 **Acceptance:** the release `v0.8.1` has the five installers, `SHA256SUMS.txt`, and `release.json`; the digests that GitHub gives match; every
 download link of the live site answers and names 0.8.1.
@@ -67,3 +67,6 @@ None.
 ## Log
 
 - 2026-12-31 — llm:claude-opus-5-6 — plan written on the word of the maintainer; S1.1 done.
+- 2026-12-31 — llm:claude-opus-5-6 — S1.2 and S1.3 done. The tag `v0.8.1` is at `fe7e59a8`, with CI and the smoke gate green there. Run 52983522802
+  passed at the first attempt. All seven files were downloaded without a login: every digest is right, and `release.json` names the
+  commit. The live site names 0.8.1 only, and each of its download links answers. Not tried: the published installers on a machine.
