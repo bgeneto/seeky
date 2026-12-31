@@ -823,8 +823,9 @@ button {
 }
 
 /* SPEC-0014-R49: the truncation marker is a localized message element, never
-   a character inserted into the snippet. */
+   a character inserted into the snippet, so it is not copied with the text. */
 .snippet-marker {
+  user-select: none;
   display: block;
   margin: 6px 0;
   color: var(--color-subtle);
@@ -832,7 +833,14 @@ button {
   letter-spacing: 0.02em;
 }
 
-/* Visually hidden, readable by assistive technology (the R49 labels). */
+/* Visually hidden, readable by assistive technology. The R49 label of a match
+   is generated content: a selection never holds it, so a copy is the text of
+   the file and nothing else. */
+.preview-body mark[data-match]::after {
+  content: " " attr(data-match);
+}
+
+.preview-body mark[data-match]::after,
 .sr-only {
   position: absolute;
   width: 1px;

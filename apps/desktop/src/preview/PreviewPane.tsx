@@ -261,7 +261,11 @@ export function PreviewPane({
         })
       : null;
 
-  /** Renders highlighted snippet segments as text nodes and `<mark>`s (R49). */
+  /**
+   * Renders highlighted snippet segments as text nodes and `<mark>`s (R49).
+   * The label of a match is an attribute that App.css turns into generated
+   * content: as a text node it would be copied with the text of the file.
+   */
   const renderHighlightedSnippet = (
     text: string,
     highlights: HitSnippet["highlights"],
@@ -273,9 +277,12 @@ export function PreviewPane({
       return label === null ? (
         <span key={key}>{segment.text}</span>
       ) : (
-        <mark key={key} className={segmentClass(segment.kind)}>
+        <mark
+          key={key}
+          className={segmentClass(segment.kind)}
+          data-match={t(label)}
+        >
           {segment.text}
-          <span className="sr-only">{t(label)}</span>
         </mark>
       );
     });
@@ -376,7 +383,7 @@ export function PreviewPane({
     (body) =>
       body.querySelector(".preview-passage") ??
       // Another text than the context window: the passage is looked for.
-      passagePlace(body, passage.text, ".snippet-marker, .sr-only") ??
+      passagePlace(body, passage.text, ".snippet-marker") ??
       body.querySelector("mark"),
   );
 

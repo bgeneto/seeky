@@ -21,6 +21,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Text copied from the preview is the text of the file. Before, a copy also held hidden words after each highlighted match, such as "Exact match", and the notes "Earlier in the document" and "Continues below".
 - On Linux, two known defects of the D-Bus library that could use up memory or cut Seeky off from the desktop are fixed (RUSTSEC-2026-0740, RUSTSEC-2026-0741).
 
 ## 0.8.0 - 2026-12-28

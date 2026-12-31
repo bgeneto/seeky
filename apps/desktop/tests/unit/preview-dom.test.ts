@@ -145,11 +145,50 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
     const mark = container.querySelector("mark.snippet-exact");
     assert.ok(mark, "the fake transport's highlight reached the DOM");
     assert.equal(mark.textContent?.startsWith("snippet"), true);
-    assert.ok(
-      container.querySelector(".sr-only")?.textContent ===
-        en["preview.highlight.exact"],
+    assert.equal(
+      mark.getAttribute("data-match"),
+      en["preview.highlight.exact"],
       "the exact-match accessible label is localized",
     );
+  });
+
+  test("preview_text_holds_only_the_text_of_the_file", async () => {
+    // What the DOM holds as text is what a copy puts on the clipboard, so the
+    // R49 label of a match must never be a text node inside the snippet.
+    const text = "Hugging Face\nread-repos token\nhf_example";
+    const highlights = [
+      makeHighlight(0, 7, "folded"),
+      makeHighlight(8, 12, "folded"),
+      makeHighlight(24, 29, "exact"),
+      makeHighlight(30, 32, "exact"),
+    ];
+    for (const locale of ["en", "pt"] as const) {
+      resetDom();
+      const { container, unmount } = renderPreview(
+        makeHit("a", 1, 1, { snippet: text }),
+        makeSnippet(0, highlights),
+        locale,
+      );
+      assert.equal(container.querySelector(".preview-body")?.textContent, text);
+      assert.deepEqual(
+        Array.from(container.querySelectorAll(".preview-body mark"), (mark) =>
+          mark.getAttribute("data-match"),
+        ),
+        ["folded", "folded", "exact", "exact"].map(
+          (kind) => CATALOGS[locale][`preview.highlight.${kind}`],
+        ),
+      );
+      unmount();
+    }
+
+    // The label is still there for a screen reader, as generated content, and
+    // the words of the screen around the text cannot be selected.
+    const css = await readFile(join(desktop, "src", "App.css"), "utf8");
+    assert.match(
+      css,
+      /\.preview-body mark\[data-match\]::after \{\s*content: [^;]*attr\(data-match\)/,
+    );
+    assert.match(css, /\.snippet-marker \{[^}]*user-select: none;/);
   });
 
   test("preview_locator_is_localized_in_both_locales", () => {
