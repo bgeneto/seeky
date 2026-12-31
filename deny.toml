@@ -62,9 +62,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "Approved by the maintainer (H4, 2026-11-27) until 2027-03-31; remove after `cargo update -p zvariant` (orchestrator, after WP-0.2)" },
     { id = "RUSTSEC-2026-0371", reason = "Approved by the maintainer (H4, 2026-11-27) until 2027-03-31; remove after `cargo update -p zbus_names` (orchestrator, after WP-0.2)" },
     { id = "RUSTSEC-2026-0372", reason = "Approved by the maintainer (H4, 2026-11-27) until 2027-03-31; remove after `cargo update -p zvariant_derive` (orchestrator, after WP-0.2)" },
-    # Linux only, transitive through tauri-plugin-opener and tauri-plugin-single-instance. The fix is in
-    # zbus 6.9.0, and every version of both plugins still requires zbus 5.
-    { id = "RUSTSEC-2026-0724", reason = "Approved by the maintainer (2026-12-27) until 2027-03-31; remove after both Tauri plugins take zbus 6.9 or newer" },
     # Transitive through pdfium-render; replacing chrono requires an upstream update.
     { id = "RUSTSEC-2026-0543", reason = "Approved by the maintainer (H4, 2026-11-27) until 2027-03-31; remove after `cargo update -p chrono` (orchestrator, after WP-0.2)" },
 ]

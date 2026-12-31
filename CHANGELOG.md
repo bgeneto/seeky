@@ -19,6 +19,10 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Fixed
+
+- On Linux, two known defects of the D-Bus library that could use up memory or cut Seeky off from the desktop are fixed (RUSTSEC-2026-0740, RUSTSEC-2026-0741).
+
 ## 0.8.0 - 2026-12-28
 
 ### Added
